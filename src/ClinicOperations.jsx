@@ -41,7 +41,7 @@ export default function ClinicOperations({ patients = [], dentists = [], appoint
   const upcomingAppointments = appointments.filter(a => a.date >= new Date().toISOString().slice(0, 10)).sort((a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`));
   const openAppointmentReminder = (appointment) => {
     const linkedPatient = patients.find(p => p.id === appointment.patientId);
-    const digits = (linkedPatient?.phone || '').replace(/\\D/g, '');
+    const digits = (linkedPatient?.phone || '').replace(/\D/g, '');
     if (!digits) return;
     const full = digits.startsWith('55') ? digits : `55${digits}`;
     const date = new Date(`${appointment.date}T12:00:00`).toLocaleDateString('pt-BR');
