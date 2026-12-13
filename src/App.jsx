@@ -447,40 +447,6 @@ const getNextMonthKeys = (count, startMonth = '2027-01') => {
 // ============================================================================
 
 export default function App() {
-  const [isUnlocked, setIsUnlocked] = useState(() => {
-    try {
-      return sessionStorage.getItem('odontoflow_unlocked') === 'true';
-    } catch {
-      return false;
-    }
-  });
-  const [accessCodeInput, setAccessCodeInput] = useState('');
-  const [accessError, setAccessError] = useState(false);
-
-  const handleUnlockSubmit = (e) => {
-    e.preventDefault();
-    if (accessCodeInput.trim() === '1234' || accessCodeInput.trim() === '6945') {
-      setIsUnlocked(true);
-      try {
-        sessionStorage.setItem('odontoflow_unlocked', 'true');
-      } catch (e) {}
-      triggerToast('Acesso autorizado com sucesso!');
-    } else {
-      setAccessError(true);
-      triggerToast('Código de acesso incorreto (Tente 1234)', 'error');
-      setTimeout(() => setAccessError(false), 3000);
-    }
-  };
-
-  const handleLockSystem = () => {
-    setIsUnlocked(false);
-    try {
-      sessionStorage.removeItem('odontoflow_unlocked');
-    } catch (e) {}
-    setAccessCodeInput('');
-    triggerToast('Sistema bloqueado com segurança.', 'info');
-  };
-
   const loadInitialState = () => {
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
@@ -490,12 +456,17 @@ export default function App() {
     }
     return {
       procedures: DEFAULT_PROCEDURES,
-      patients: INITIAL_PATIENTS,
-      appointments: INITIAL_APPOINTMENTS,
-      transactions: INITIAL_TRANSACTIONS,
+      patients: [],
+      appointments: [],
+      transactions: [],
       dentists: INITIAL_DENTISTS,
       fixedCosts: DEFAULT_FIXED_COSTS,
-      paidCommissions: {}
+      paidCommissions: {},
+      users: [
+        { id: 'usr-1', name: 'Dra. Paloma Barreto', email: 'paloma@sttudiosorriso.com', role: 'Administrador', modules: ['dashboard', 'agenda', 'patients', 'prices', 'finance', 'commissions', 'operations', 'users'] },
+        { id: 'usr-2', name: 'Dr. Rodrigo', email: 'rodrigo@sttudiosorriso.com', role: 'Dentista / Médico', modules: ['dashboard', 'agenda', 'patients', 'prices'] },
+        { id: 'usr-3', name: 'Recepção', email: 'recepcao@sttudiosorriso.com', role: 'Recepcionista', modules: ['dashboard', 'agenda', 'patients'] }
+      ]
     };
   };
 
@@ -511,6 +482,42 @@ export default function App() {
   const [dentists, setDentists] = useState(initial.dentists || INITIAL_DENTISTS);
   const [fixedCosts, setFixedCosts] = useState(initial.fixedCosts || DEFAULT_FIXED_COSTS);
   const [paidCommissions, setPaidCommissions] = useState(initial.paidCommissions || {});
+  const [users, setUsers] = useState(initial.users || [
+    { id: 'usr-1', name: 'Dra. Paloma Barreto', email: 'paloma@sttudiosorriso.com', role: 'Administrador', modules: ['dashboard', 'agenda', 'patients', 'prices', 'finance', 'commissions', 'operations', 'users'] },
+    { id: 'usr-2', name: 'Dr. Rodrigo', email: 'rodrigo@sttudiosorriso.com', role: 'Dentista / Médico', modules: ['dashboard', 'agenda', 'patients', 'prices'] },
+    { id: 'usr-3', name: 'Recepção', email: 'recepcao@sttudiosorriso.com', role: 'Recepcionista', modules: ['dashboard', 'agenda', 'patients'] }
+  ]);
+  const [showNewUserModal, setShowNewUserModal] = useState(false);
+  const [newUserForm, setNewUserForm] = useState({
+    name: '',
+    email: '',
+    role: 'Dentista / Médico',
+    modules: ['dashboard', 'agenda', 'patients']
+  });
+
+  const handleCreateUser = (e) => {
+    e.preventDefault();
+    if (!newUserForm.name.trim() || !newUserForm.email.trim()) {
+      triggerToast('Preencha nome e e-mail do usuário.', 'error');
+      return;
+    }
+    const created = {
+      id: `usr-${Date.now()}`,
+      name: newUserForm.name.trim(),
+      email: newUserForm.email.trim(),
+      role: newUserForm.role,
+      modules: newUserForm.modules
+    };
+    setUsers((prev) => [...prev, created]);
+    setShowNewUserModal(false);
+    setNewUserForm({ name: '', email: '', role: 'Dentista / Médico', modules: ['dashboard', 'agenda', 'patients'] });
+    triggerToast(`Usuário ${created.name} cadastrado com sucesso!`);
+  };
+
+  const handleDeleteUser = (userId) => {
+    setUsers((prev) => prev.filter((u) => u.id !== userId));
+    triggerToast('Usuário removido.', 'info');
+  };
 
   // Busca global & Toast
   const [globalSearch, setGlobalSearch] = useState('');
@@ -1443,55 +1450,6 @@ export default function App() {
   // ITENS DE NAVEGAÇÃO LATERAL
   // ============================================================================
 
-  if (!isUnlocked) {
-    return (
-      <div className="min-h-screen bg-slate-950 flex items-center justify-center p-4 font-sans text-slate-100">
-        <div className="max-w-md w-full bg-slate-900 border border-slate-800 rounded-3xl p-8 shadow-2xl relative overflow-hidden">
-          <div className="absolute -top-24 -right-24 w-48 h-48 bg-indigo-600/20 rounded-full blur-3xl pointer-events-none" />
-          <div className="absolute -bottom-24 -left-24 w-48 h-48 bg-slate-600/20 rounded-full blur-3xl pointer-events-none" />
-          
-          <div className="relative z-10 text-center space-y-6">
-            <div className="w-16 h-16 mx-auto rounded-2xl bg-gradient-to-br from-indigo-500 to-slate-700 flex items-center justify-center shadow-lg shadow-indigo-950/50">
-              <ShieldAlert className="w-8 h-8 text-white" />
-            </div>
-            
-            <div>
-              <h1 className="text-2xl font-bold tracking-tight text-white">Sttudio <span className="text-indigo-400">Sorriso</span></h1>
-              <p className="text-sm text-slate-400 mt-1">Ambiente Clínico Protegido • Insira o Código de Acesso</p>
-            </div>
-
-            <form onSubmit={handleUnlockSubmit} className="space-y-4">
-              <div>
-                <input
-                  type="password"
-                  maxLength={6}
-                  autoFocus
-                  value={accessCodeInput}
-                  onChange={(e) => setAccessCodeInput(e.target.value)}
-                  placeholder="Código (ex: 1234)"
-                  className={`w-full px-4 py-3 text-center text-xl font-mono tracking-widest bg-slate-950 border rounded-2xl text-white outline-none transition-all ${
-                    accessError ? 'border-rose-500 ring-2 ring-rose-500/20' : 'border-slate-800 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20'
-                  }`}
-                />
-              </div>
-
-              <button
-                type="submit"
-                className="w-full py-3.5 rounded-2xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-sm shadow-lg shadow-indigo-600/30 transition-all"
-              >
-                Desbloquear Sistema
-              </button>
-            </form>
-
-            <div className="pt-2 text-xs text-slate-500">
-              Código padrão de acesso autorizado: <span className="font-mono font-bold text-indigo-400">1234</span>
-            </div>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
   const navItems = [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { id: 'agenda', label: 'Agenda Inteligente', icon: CalendarIcon },
@@ -1499,6 +1457,7 @@ export default function App() {
     { id: 'prices', label: 'Tabela de Preços', icon: Stethoscope },
     { id: 'finance', label: 'Financeiro & Custos', icon: DollarSign },
     { id: 'commissions', label: 'Comissões & Equipe', icon: Percent },
+    { id: 'users', label: 'Usuários & Acessos', icon: UserPlus },
     { id: 'operations', label: 'Operações da Clínica', icon: ClipboardList }
   ];
 
@@ -1584,14 +1543,7 @@ export default function App() {
         </nav>
 
         <div className="p-4 border-t border-slate-800 space-y-3">
-          <button
-            type="button"
-            onClick={handleLockSystem}
-            className="w-full flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white text-xs font-semibold transition-colors border border-slate-700"
-          >
-            <ShieldAlert className="w-4 h-4 text-indigo-400" />
-            <span>Bloquear Sistema (PIN 1234)</span>
-          </button>
+
           <div className="p-3.5 rounded-xl bg-slate-800/70 border border-slate-700/70">
             <div className="flex items-center justify-between text-xs text-slate-400 mb-1">
               <span>Clínica Odontológica</span>
@@ -3640,6 +3592,179 @@ export default function App() {
                   </div>
                 ))}
               </div>
+            </div>
+          )}
+
+          {/* ================================================================
+              MÓDULO 7: USUÁRIOS & PERMISSÕES DE ACESSO
+          ================================================================ */}
+          {activeTab === 'users' && (
+            <div className="space-y-6">
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                <div>
+                  <h2 className="text-2xl font-bold text-slate-900">Gerenciamento de Usuários e Permissões</h2>
+                  <p className="text-sm text-slate-500">
+                    Cadastre novos colaboradores e defina quais módulos cada perfil pode acessar.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowNewUserModal(true)}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold shadow-sm"
+                >
+                  <UserPlus className="w-4 h-4" />
+                  Novo Usuário
+                </button>
+              </div>
+
+              <div className="bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-200 text-xs font-semibold text-slate-500 uppercase bg-slate-50">
+                      <th className="p-4">Colaborador</th>
+                      <th className="p-4">Função / Perfil</th>
+                      <th className="p-4">Módulos com Acesso Autorizado</th>
+                      <th className="p-4 text-right">Ações</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-sm">
+                    {users.map((usr) => (
+                      <tr key={usr.id} className="hover:bg-slate-50/70">
+                        <td className="p-4 font-semibold text-slate-900">
+                          <div>{usr.name}</div>
+                          <div className="text-xs text-slate-400 font-normal">{usr.email}</div>
+                        </td>
+                        <td className="p-4">
+                          <span className="px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-700 text-xs font-bold">
+                            {usr.role}
+                          </span>
+                        </td>
+                        <td className="p-4">
+                          <div className="flex flex-wrap gap-1.5">
+                            {(usr.modules || []).map((mod) => (
+                              <span key={mod} className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-[11px] font-medium">
+                                {mod === 'dashboard' ? 'Dashboard' : mod === 'agenda' ? 'Agenda' : mod === 'patients' ? 'Pacientes' : mod === 'prices' ? 'Preços' : mod === 'finance' ? 'Financeiro' : mod === 'commissions' ? 'Comissões' : mod === 'operations' ? 'Operações' : 'Usuários'}
+                              </span>
+                            ))}
+                          </div>
+                        </td>
+                        <td className="p-4 text-right">
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteUser(usr.id)}
+                            className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-50"
+                            title="Remover usuário"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* MODAL NOVO USUÁRIO */}
+              {showNewUserModal && (
+                <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+                  <form onSubmit={handleCreateUser} className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4">
+                    <div className="flex items-center justify-between">
+                      <h3 className="font-bold text-lg text-slate-900">Cadastrar Novo Usuário</h3>
+                      <button type="button" onClick={() => setShowNewUserModal(false)} className="text-slate-400 hover:text-slate-600">
+                        <X className="w-5 h-5" />
+                      </button>
+                    </div>
+
+                    <div className="space-y-3">
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 mb-1">Nome Completo *</label>
+                        <input
+                          type="text"
+                          required
+                          value={newUserForm.name}
+                          onChange={(e) => setNewUserForm(p => ({ ...p, name: e.target.value }))}
+                          placeholder="Ex: Dr. Carlos Silva"
+                          className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-sm"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 mb-1">E-mail de Acesso *</label>
+                        <input
+                          type="email"
+                          required
+                          value={newUserForm.email}
+                          onChange={(e) => setNewUserForm(p => ({ ...p, email: e.target.value }))}
+                          placeholder="carlos@sttudiosorriso.com"
+                          className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-sm"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 mb-1">Perfil / Função</label>
+                        <select
+                          value={newUserForm.role}
+                          onChange={(e) => setNewUserForm(p => ({ ...p, role: e.target.value }))}
+                          className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-sm"
+                        >
+                          <option value="Administrador">Administrador</option>
+                          <option value="Dentista / Médico">Dentista / Médico</option>
+                          <option value="Recepcionista">Recepcionista</option>
+                          <option value="Financeiro">Financeiro</option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 mb-2">Permissões de Acesso aos Módulos</label>
+                        <div className="grid grid-cols-2 gap-2 text-xs">
+                          {[
+                            { id: 'dashboard', label: 'Dashboard' },
+                            { id: 'agenda', label: 'Agenda Inteligente' },
+                            { id: 'patients', label: 'Pacientes & Prontuário' },
+                            { id: 'prices', label: 'Tabela de Preços' },
+                            { id: 'finance', label: 'Financeiro & Custos' },
+                            { id: 'commissions', label: 'Comissões & Equipe' },
+                            { id: 'operations', label: 'Operações da Clínica' },
+                            { id: 'users', label: 'Usuários & Acessos' }
+                          ].map((mod) => {
+                            const checked = newUserForm.modules.includes(mod.id);
+                            return (
+                              <label key={mod.id} className="flex items-center gap-2 p-2 rounded-lg bg-slate-50 border border-slate-200 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={(e) => {
+                                    const next = e.target.checked
+                                      ? [...newUserForm.modules, mod.id]
+                                      : newUserForm.modules.filter(m => m !== mod.id);
+                                    setNewUserForm(p => ({ ...p, modules: next }));
+                                  }}
+                                  className="rounded text-indigo-600 focus:ring-indigo-500"
+                                />
+                                <span className="font-medium text-slate-700">{mod.label}</span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex justify-end gap-2 pt-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowNewUserModal(false)}
+                        className="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 text-sm font-semibold"
+                      >
+                        Cancelar
+                      </button>
+                      <button
+                        type="submit"
+                        className="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-bold"
+                      >
+                        Salvar Usuário
+                      </button>
+                    </div>
+                  </form>
+                </div>
+              )}
             </div>
           )}
         </main>

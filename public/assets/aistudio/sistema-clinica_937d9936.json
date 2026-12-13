@@ -1,0 +1,169 @@
+{
+  "sistema": "Clinica odontologica — Sttudio Sorriso",
+  "versao": "1.0",
+  "designSystem": {
+    "componentes": {
+      "botaoPrimario": {
+        "fundo": "primaria",
+        "padding": "12px 20px",
+        "peso": 600,
+        "raio": "botao",
+        "texto": "#FFFFFF"
+      },
+      "botaoSecundario": {
+        "fundo": "primariaSuave",
+        "padding": "12px 20px",
+        "peso": 600,
+        "raio": "botao",
+        "texto": "primaria"
+      },
+      "campo": {
+        "borda": "1px solid borda",
+        "foco": "borda primaria + anel primariaSuave",
+        "fundo": "superficie",
+        "padding": "12px 14px",
+        "raio": "campo"
+      },
+      "cartao": {
+        "borda": "1px solid borda",
+        "fundo": "superficie",
+        "padding": "24px",
+        "raio": "cartao",
+        "sombra": "cartao"
+      },
+      "menuLateral": {
+        "fundo": "superficie",
+        "itemAtivo": "fundo primariaSuave, texto primaria, raio 12px",
+        "largura": "248px"
+      }
+    },
+    "cores": {
+      "acento": "#F2B880",
+      "alerta": "#E8A13A",
+      "borda": "#E1ECEB",
+      "erro": "#D9534F",
+      "fundo": "#F7FAFA",
+      "primaria": "#0E7C7B",
+      "primariaHover": "#0A6363",
+      "primariaSuave": "#E6F4F3",
+      "sucesso": "#2E9E6B",
+      "superficie": "#FFFFFF",
+      "texto": "#16302F",
+      "textoSecundario": "#5C7372"
+    },
+    "espacamento": {
+      "lg": "24px",
+      "md": "16px",
+      "sm": "8px",
+      "xl": "40px",
+      "xs": "4px"
+    },
+    "estilo": "clean, leve, clinico, muito espaco em branco, cantos arredondados, sombras suaves",
+    "nome": "Sttudio Sorriso — Design System",
+    "raio": {
+      "botao": "12px",
+      "campo": "12px",
+      "cartao": "16px",
+      "pilula": "999px"
+    },
+    "regras": [
+      "Nunca usar preto puro no texto; usar a cor texto",
+      "Um unico botao primario por tela",
+      "Icones de linha fina, nunca emoji na interface",
+      "Telas de assinatura e consentimento: fonte maior, botao grande, pensado para iPad"
+    ],
+    "sombra": {
+      "cartao": "0 2px 12px rgba(14,124,123,0.08)",
+      "elevada": "0 8px 28px rgba(14,124,123,0.14)"
+    },
+    "tipografia": {
+      "corpo": {
+        "peso": 400,
+        "tamanho": "15px"
+      },
+      "fonte": "Inter, system-ui, sans-serif",
+      "pequeno": {
+        "peso": 400,
+        "tamanho": "13px"
+      },
+      "subtitulo": {
+        "peso": 600,
+        "tamanho": "18px"
+      },
+      "titulo": {
+        "peso": 700,
+        "tamanho": "28px"
+      }
+    },
+    "versao": "1.0"
+  },
+  "moduloLgpdAssinatura": {
+    "fluxo": [
+      "1. Ao cadastrar o paciente: tela de consentimento LGPD (finalidade, dados coletados, direitos) -> paciente le e assina no iPad",
+      "2. Apos cada procedimento: tela mostra o resumo do atendimento (data, dentista, procedimentos, valor) -> paciente assina com a caneta",
+      "3. A assinatura vira imagem PNG, sobe para o Supabase Storage (bucket privado) e fica vinculada ao atendimento",
+      "4. Junto salva: data/hora, IP, aparelho, hash SHA-256 do texto assinado. Se o texto mudar depois, o hash denuncia",
+      "5. Paciente pode pedir copia, correcao ou exclusao dos dados: pedido registrado no modulo, com prazo de resposta de 15 dias"
+    ],
+    "modulo": "LGPD + Assinatura do paciente (iPad com caneta)",
+    "objetivo": "Registrar consentimento LGPD e assinatura do paciente apos cada procedimento, com prova de quem assinou, quando, e o que foi assinado",
+    "seguranca": [
+      "RLS ligado em todas as tabelas: so a equipe da clinica le; recepcao nao apaga assinatura",
+      "Assinatura e consentimento sao somente insercao (sem update, sem delete)",
+      "Backup automatico do Supabase ligado",
+      "Prontuario guardado por no minimo 20 anos (exigencia do CFO), mesmo se o paciente pedir exclusao de dados de marketing"
+    ],
+    "storage": {
+      "bucket": "assinaturas",
+      "publico": false,
+      "regra": "Bucket privado. So usuario logado da clinica acessa, via URL assinada temporaria. Nunca link publico."
+    },
+    "tabelasSupabase": {
+      "assinaturas": {
+        "colunas": {
+          "arquivo_path": "text (caminho no Storage)",
+          "assinado_em": "timestamptz",
+          "atendimento_id": "uuid fk atendimentos (nulo no consentimento de cadastro)",
+          "dispositivo": "text (ex: iPad + Apple Pencil)",
+          "id": "uuid pk",
+          "ip": "text",
+          "paciente_id": "uuid fk pacientes",
+          "resumo_assinado": "text (o texto que estava na tela)",
+          "resumo_hash": "text (SHA-256 do resumo)",
+          "user_agent": "text"
+        }
+      },
+      "lgpd_consentimentos": {
+        "colunas": {
+          "aceito_em": "timestamptz",
+          "assinatura_id": "uuid fk assinaturas",
+          "id": "uuid pk",
+          "ip": "text",
+          "paciente_id": "uuid fk pacientes",
+          "texto_hash": "text (SHA-256 do texto exibido)",
+          "texto_versao": "text (ex: v1.0)",
+          "tipo": "text (cadastro | procedimento | imagem | marketing)",
+          "user_agent": "text"
+        },
+        "observacao": "Nunca apagar nem editar um consentimento; se o texto mudar, cria versao nova e pede assinatura de novo"
+      },
+      "lgpd_solicitacoes": {
+        "colunas": {
+          "id": "uuid pk",
+          "observacao": "text",
+          "paciente_id": "uuid fk pacientes",
+          "respondido_em": "timestamptz",
+          "solicitado_em": "timestamptz",
+          "status": "text (aberta | respondida)",
+          "tipo": "text (copia | correcao | exclusao | revogar)"
+        }
+      }
+    },
+    "telas": {
+      "adminLgpd": "Lista de consentimentos por paciente, solicitacoes abertas com prazo, exportar copia dos dados do paciente em PDF",
+      "assinatura": "Area grande de desenho, botoes Limpar e Confirmar, nome do paciente e resumo do atendimento visiveis acima da area",
+      "consentimento": "Texto curto e claro, fonte grande, botao 'Li e concordo' so libera depois de assinar"
+    },
+    "versao": "1.0"
+  }
+}
