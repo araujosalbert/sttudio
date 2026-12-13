@@ -83,9 +83,9 @@ const DEFAULT_PROCEDURES = [
 ];
 
 const INITIAL_DENTISTS = [
-  { id: 'dent-1', name: 'Dra. Paloma Sousa Barreto', cro: 'CRO-BA 17.382', specialty: 'Clínica Geral & Estética', color: 'indigo', commissionRate: 40 },
-  { id: 'dent-2', name: 'Dr. Rafael Mendes', cro: 'CRO-BA 11.340', specialty: 'Implantodontia & Cirurgia', color: 'teal', commissionRate: 40 },
-  { id: 'dent-3', name: 'Dra. Camila Nogueira', cro: 'CRO-BA 14.892', specialty: 'Ortodontia', color: 'emerald', commissionRate: 35 }
+  { id: 'dent-1', name: 'Dra. Paloma Barreto', cro: 'CRO-BA 17.382 (Principal)', specialty: 'Clínica Geral & Estética', color: 'indigo', commissionRate: 45 },
+  { id: 'dent-2', name: 'Dr. Rodrigo', cro: 'CRO-BA 15.420', specialty: 'Prótese & Reabilitação Oral', color: 'slate', commissionRate: 40 },
+  { id: 'dent-3', name: 'Dr. Rafael Mendes', cro: 'CRO-BA 11.340', specialty: 'Implantodontia & Cirurgia', color: 'emerald', commissionRate: 40 }
 ];
 
 const DEFAULT_ANAMNESIS = {
