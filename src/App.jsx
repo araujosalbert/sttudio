@@ -1,6 +1,5 @@
 import React, { useState, useEffect, useMemo, Suspense } from 'react';
 import SignaturePadCanvas from './modules/patients/SignaturePadCanvas.jsx';
-const ClinicOperations = React.lazy(() => import('./modules/clinic-operations/index.jsx'));
 import {
   LayoutDashboard,
   Calendar as CalendarIcon,
@@ -48,6 +47,9 @@ import {
   Printer,
   Menu
 } from 'lucide-react';
+
+const ClinicOperations = React.lazy(() => import('./modules/clinic-operations/index.jsx'));
+
 
 // ============================================================================
 // DADOS INICIAIS & CONSTANTES
