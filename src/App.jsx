@@ -446,6 +446,40 @@ const getNextMonthKeys = (count, startMonth = '2027-01') => {
 // ============================================================================
 
 export default function App() {
+  const [isUnlocked, setIsUnlocked] = useState(() => {
+    try {
+      return sessionStorage.getItem('odontoflow_unlocked') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [accessCodeInput, setAccessCodeInput] = useState('');
+  const [accessError, setAccessError] = useState(false);
+
+  const handleUnlockSubmit = (e) => {
+    e.preventDefault();
+    if (accessCodeInput.trim() === '6945') {
+      setIsUnlocked(true);
+      try {
+        sessionStorage.setItem('odontoflow_unlocked', 'true');
+      } catch (e) {}
+      triggerToast('Acesso autorizado com sucesso!');
+    } else {
+      setAccessError(true);
+      triggerToast('Código de acesso incorreto (Tente 6945)', 'error');
+      setTimeout(() => setAccessError(false), 3000);
+    }
+  };
+
+  const handleLockSystem = () => {
+    setIsUnlocked(false);
+    try {
+      sessionStorage.removeItem('odontoflow_unlocked');
+    } catch (e) {}
+    setAccessCodeInput('');
+    triggerToast('Sistema bloqueado com segurança.', 'info');
+  };
+
   const loadInitialState = () => {
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
@@ -1401,6 +1435,55 @@ export default function App() {
   // ITENS DE NAVEGAÇÃO LATERAL
   // ============================================================================
 
+  if (!isUnlocked) {
+    return (
+      <div className="min-h-screen bg-slate-950 flex items-center justify-center p-4 font-sans text-slate-100">
+        <div className="max-w-md w-full bg-slate-900 border border-slate-800 rounded-3xl p-8 shadow-2xl relative overflow-hidden">
+          <div className="absolute -top-24 -right-24 w-48 h-48 bg-indigo-600/20 rounded-full blur-3xl pointer-events-none" />
+          <div className="absolute -bottom-24 -left-24 w-48 h-48 bg-slate-600/20 rounded-full blur-3xl pointer-events-none" />
+          
+          <div className="relative z-10 text-center space-y-6">
+            <div className="w-16 h-16 mx-auto rounded-2xl bg-gradient-to-br from-indigo-500 to-slate-700 flex items-center justify-center shadow-lg shadow-indigo-950/50">
+              <ShieldAlert className="w-8 h-8 text-white" />
+            </div>
+            
+            <div>
+              <h1 className="text-2xl font-bold tracking-tight text-white">OdontoFlow <span className="text-indigo-400">Pro</span></h1>
+              <p className="text-sm text-slate-400 mt-1">Ambiente Clínico Protegido • Insira o Código de Acesso</p>
+            </div>
+
+            <form onSubmit={handleUnlockSubmit} className="space-y-4">
+              <div>
+                <input
+                  type="password"
+                  maxLength={6}
+                  autoFocus
+                  value={accessCodeInput}
+                  onChange={(e) => setAccessCodeInput(e.target.value)}
+                  placeholder="Código (ex: 6945)"
+                  className={`w-full px-4 py-3 text-center text-xl font-mono tracking-widest bg-slate-950 border rounded-2xl text-white outline-none transition-all ${
+                    accessError ? 'border-rose-500 ring-2 ring-rose-500/20' : 'border-slate-800 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20'
+                  }`}
+                />
+              </div>
+
+              <button
+                type="submit"
+                className="w-full py-3.5 rounded-2xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-sm shadow-lg shadow-indigo-600/30 transition-all"
+              >
+                Desbloquear Sistema
+              </button>
+            </form>
+
+            <div className="pt-2 text-xs text-slate-500">
+              Código padrão de acesso autorizado: <span className="font-mono font-bold text-indigo-400">6945</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   const navItems = [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { id: 'agenda', label: 'Agenda Inteligente', icon: CalendarIcon },
@@ -1410,6 +1493,9 @@ export default function App() {
     { id: 'commissions', label: 'Comissões & Equipe', icon: Percent },
     { id: 'operations', label: 'Operações da Clínica', icon: ClipboardList }
   ];
+
+  const totalPatientsCount = patients.length;
+  const todayAptsCount = appointments.filter((a) => a.date === '2026-12-12').length;
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-800 flex flex-col lg:flex-row font-sans">
@@ -1433,12 +1519,12 @@ export default function App() {
       >
         <div className="p-6 border-b border-slate-800 flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-teal-400 to-emerald-600 flex items-center justify-center shadow-lg shadow-teal-950/50">
+            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-indigo-500 to-slate-700 flex items-center justify-center shadow-lg shadow-indigo-950/50">
               <Sparkles className="w-6 h-6 text-white" />
             </div>
             <div>
               <h1 className="font-bold text-lg tracking-tight text-white leading-none">
-                OdontoFlow <span className="text-teal-400">Pro</span>
+                OdontoFlow <span className="text-indigo-400">Pro</span>
               </h1>
               <p className="text-xs text-slate-400 mt-1">Gestão Clínica Integrada</p>
             </div>
@@ -1450,6 +1536,18 @@ export default function App() {
           >
             <X className="w-5 h-5" />
           </button>
+        </div>
+
+        {/* QUICK STATS IN SIDEBAR */}
+        <div className="px-4 py-3 bg-slate-950/60 border-b border-slate-800 grid grid-cols-2 gap-2 text-center">
+          <div className="p-2 rounded-xl bg-slate-900/90 border border-slate-800">
+            <span className="block text-[10px] text-slate-400 uppercase tracking-wider">Pacientes</span>
+            <span className="text-base font-bold text-white font-mono tabular-nums">{totalPatientsCount}</span>
+          </div>
+          <div className="p-2 rounded-xl bg-slate-900/90 border border-slate-800">
+            <span className="block text-[10px] text-slate-400 uppercase tracking-wider">Hoje</span>
+            <span className="text-base font-bold text-indigo-400 font-mono tabular-nums">{todayAptsCount} agend.</span>
+          </div>
         </div>
 
         <nav className="flex-1 p-4 space-y-1.5 overflow-y-auto">
@@ -1466,11 +1564,11 @@ export default function App() {
                 }}
                 className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl text-sm font-medium transition-all ${
                   active
-                    ? 'bg-gradient-to-r from-teal-600 to-emerald-600 text-white shadow-md shadow-teal-950/40'
+                    ? 'bg-gradient-to-r from-indigo-600 to-slate-700 text-white shadow-md shadow-indigo-950/40'
                     : 'text-slate-300 hover:bg-slate-800/80 hover:text-white'
                 }`}
               >
-                <Icon className={`w-5 h-5 ${active ? 'text-white' : 'text-teal-400'}`} />
+                <Icon className={`w-5 h-5 ${active ? 'text-white' : 'text-indigo-400'}`} />
                 <span>{item.label}</span>
               </button>
             );
@@ -1478,6 +1576,14 @@ export default function App() {
         </nav>
 
         <div className="p-4 border-t border-slate-800 space-y-3">
+          <button
+            type="button"
+            onClick={handleLockSystem}
+            className="w-full flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white text-xs font-semibold transition-colors border border-slate-700"
+          >
+            <ShieldAlert className="w-4 h-4 text-indigo-400" />
+            <span>Bloquear Sistema (PIN 6945)</span>
+          </button>
           <div className="p-3.5 rounded-xl bg-slate-800/70 border border-slate-700/70">
             <div className="flex items-center justify-between text-xs text-slate-400 mb-1">
               <span>Clínica Odontológica</span>
