@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import ClinicOperations from './ClinicOperations';
 import {
   LayoutDashboard,
   Calendar as CalendarIcon,
@@ -1528,7 +1529,8 @@ export default function App() {
     { id: 'patients', label: 'Pacientes & Prontuário', icon: Users },
     { id: 'prices', label: 'Tabela de Preços', icon: Stethoscope },
     { id: 'finance', label: 'Financeiro & Custos', icon: DollarSign },
-    { id: 'commissions', label: 'Comissões & Equipe', icon: Percent }
+    { id: 'commissions', label: 'Comissões & Equipe', icon: Percent },
+    { id: 'operations', label: 'Operações da Clínica', icon: ClipboardList }
   ];
 
   return (
@@ -1751,6 +1753,7 @@ export default function App() {
 
         {/* ÁREA DE CONTEÚDO DAS ABAS */}
         <main className="flex-1 p-4 sm:p-8 max-w-7xl w-full mx-auto space-y-6">
+          {activeTab === 'operations' && <ClinicOperations patients={patients} dentists={dentists} />}
           {/* ================================================================
               MÓDULO 1: DASHBOARD (VISÃO GERAL)
           ================================================================ */}
