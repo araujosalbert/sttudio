@@ -5,18 +5,21 @@
   --font-sans: 'DM Sans', system-ui, -apple-system, sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
 
-  --color-canvas: #f6f6f3;
+  --color-canvas: #faf7f7;
   --color-surface: #ffffff;
-  --color-subtle: #fafaf8;
-  --color-muted-bg: #efefea;
-  --color-hairline: #e2e2dc;
-  --color-control: #d4d4cc;
-  --color-row: #ecece6;
-  --color-ink-primary: #111827;
-  --color-ink-secondary: #4b5563;
-  --color-ink-muted: #6b7280;
-  --color-accent-amber: #f59e0b;
-  --color-accent-amber-ink: #b45309;
+  --color-subtle: #fdf9fa;
+  --color-muted-bg: #f4eaec;
+  --color-hairline: #eadce0;
+  --color-control: #dcc8cc;
+  --color-row: #f3e8ea;
+  --color-ink-primary: #261c1a;
+  --color-ink-secondary: #5e4b49;
+  --color-ink-muted: #846f6c;
+  --color-accent-wine: #722637;
+  --color-accent-wood: #6f5039;
+  --color-accent-rose: #e6cdd0;
+  --color-accent-amber: #722637;
+  --color-accent-amber-ink: #722637;
 }
 
 @layer base {
@@ -25,18 +28,24 @@
     --font-sans: 'DM Sans', system-ui, -apple-system, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
 
-    --bg-canvas: #f6f6f3;        /* Fundo principal pedra/papel técnico */
-    --bg-surface: #ffffff;       /* Superfície de cards e tabelas */
-    --bg-subtle: #fafaf8;        /* Cabeçalhos de card e hover suave */
-    --bg-muted: #efefea;         /* Inputs secundários e divisórias */
-    --ink-primary: #111827;      /* Texto principal e barras/sidebar escuras */
-    --ink-secondary: #4b5563;    /* Texto de apoio */
-    --ink-muted: #6b7280;        /* Metadados e rótulos */
-    --border-hairline: #e2e2dc;  /* Borda estrutural principal (1px) */
-    --border-control: #d4d4cc;   /* Borda de inputs e botões secundários */
-    --border-row: #ecece6;       /* Divisória interna horizontal/vertical */
-    --accent-amber: #f59e0b;     /* Destaque principal (amber-400 / amber-500) */
-    --accent-amber-ink: #b45309; /* Texto âmbar acessível (amber-700) */
+    --bg-canvas: #faf7f7;         /* Fundo principal rosé claríssimo */
+    --bg-surface: #ffffff;        /* Superfície de cards e tabelas */
+    --bg-subtle: #fdf9fa;         /* Cabeçalhos de card e hover suave */
+    --bg-muted: #f4eaec;          /* Inputs secundários e divisórias rosé */
+    --bg-espresso: #261c1a;       /* Marrom-espresso profundo (sidebar e painel login) */
+    --bg-espresso-deep: #1b1312;  /* Contraste escuro espresso */
+    --ink-primary: #261c1a;       /* Texto principal marrom-café */
+    --ink-secondary: #5e4b49;     /* Texto de apoio */
+    --ink-muted: #846f6c;         /* Metadados e rótulos */
+    --border-hairline: #eadce0;   /* Borda estrutural rosé suave (1px) */
+    --border-control: #dcc8cc;    /* Borda de inputs e botões secundários */
+    --border-row: #f3e8ea;        /* Divisória interna horizontal/vertical */
+    --accent-wine: #722637;       /* Vinho institucional principal */
+    --accent-wine-hover: #5a1d2b; /* Vinho escuro hover */
+    --accent-wood: #6f5039;       /* Marrom amadeirado do avatar */
+    --accent-rose: #e6cdd0;       /* Rosé suave da 3ª imagem e papel timbrado */
+    --accent-amber: #722637;      /* Alias mantido mapeado para vinho */
+    --accent-amber-ink: #722637;  /* Texto de destaque acessível */
   }
 
   body {
@@ -62,9 +71,13 @@
 
 .bg-technical-grid {
   background-image:
-    linear-gradient(to right, rgba(255, 255, 255, 0.05) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(255, 255, 255, 0.05) 1px, transparent 1px);
+    linear-gradient(to right, rgba(230, 205, 208, 0.06) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(230, 205, 208, 0.06) 1px, transparent 1px);
   background-size: 32px 32px;
+}
+
+.bg-sttudio-rose-gradient {
+  background: linear-gradient(180deg, #faf7f7 0%, #f3e3e6 55%, #e6cdd0 100%);
 }
 
 @media (max-width: 639px) {
