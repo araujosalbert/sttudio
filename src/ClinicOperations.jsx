@@ -15,7 +15,7 @@ export default function ClinicOperations({ patients = [], dentists = [], appoint
   const [section, setSection] = useState('documents');
   const [templates, setTemplates] = useState(stored.templates || DEFAULT_TEMPLATES);
   const [logs, setLogs] = useState(stored.logs || [{ id: 1, action: 'Área de operações inicializada', actor: 'Administrador', date: new Date().toISOString() }]);
-  const [clinicName, setClinicName] = useState(stored.clinicName || 'OdontoFlow Clínica');
+  const [clinicName, setClinicName] = useState(stored.clinicName || 'Sttudio Sorriso');
   const [selectedPatient, setSelectedPatient] = useState(patients[0]?.id || '');
   const [selectedTemplate, setSelectedTemplate] = useState('consentimento');
   const [procedure, setProcedure] = useState('Consulta odontológica');
@@ -76,12 +76,27 @@ export default function ClinicOperations({ patients = [], dentists = [], appoint
     ['clinic', Building2, 'Clínica']
   ];
   return <div className="space-y-6">
-    <div><p className="text-xs font-semibold uppercase tracking-[.16em] text-teal-700">Gestão integrada</p><h2 className="mt-1 text-2xl font-bold text-slate-900">Operações da clínica</h2><p className="mt-1 text-sm text-slate-500">Documentos, comunicação, governança e configurações operacionais.</p></div>
-    <div className="flex flex-wrap gap-2">{nav.map(([id, Icon, label]) => <button key={id} onClick={() => setSection(id)} className={'inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold ' + (section === id ? 'bg-teal-700 text-white' : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50')}><Icon size={16}/>{label}</button>)}</div>
+    <div>
+      <p className="text-[11px] font-bold uppercase tracking-wider text-[var(--accent-amber-ink)]">Gestão integrada</p>
+      <h2 className="mt-1 text-2xl font-display font-bold text-[var(--ink-primary)] tracking-tight">Operações da clínica</h2>
+      <p className="mt-1 text-sm text-[var(--ink-secondary)]">Documentos, comunicação, governança e configurações operacionais.</p>
+    </div>
+    <div className="flex flex-wrap gap-2">
+      {nav.map(([id, Icon, label]) => (
+        <button
+          key={id}
+          onClick={() => setSection(id)}
+          className={'inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs sm:text-sm font-semibold transition-all cursor-pointer ' + (section === id ? 'bg-[var(--ink-primary)] text-white shadow-xs' : 'border border-[var(--border-control)] bg-white text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)]')}
+        >
+          <Icon size={16} className={section === id ? 'text-[var(--accent-amber)]' : 'text-[var(--ink-muted)]'} />
+          {label}
+        </button>
+      ))}
+    </div>
     {section === 'documents' && <div className="grid gap-5 xl:grid-cols-[.9fr_1.1fr]">
       <Panel title="Biblioteca de documentos" subtitle="Modelos com preenchimento automático de dados" icon={FileText}>
-        <div className="space-y-2">{templates.map(t => <button key={t.id} onClick={() => setSelectedTemplate(t.id)} className={'w-full rounded-xl border p-3 text-left ' + (selectedTemplate === t.id ? 'border-teal-300 bg-teal-50' : 'border-slate-200 hover:bg-slate-50')}><span className="block text-sm font-semibold text-slate-800">{t.name}</span><span className="text-xs text-slate-500">{t.category}</span></button>)}</div>
-        <form onSubmit={addTemplate} className="mt-5 space-y-2 border-t border-slate-100 pt-4"><p className="text-xs font-bold uppercase text-slate-500">Novo modelo personalizado</p><input value={newTemplateName} onChange={e=>setNewTemplateName(e.target.value)} placeholder="Nome do modelo" className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"/><textarea value={newTemplateBody} onChange={e=>setNewTemplateBody(e.target.value)} placeholder="Texto. Variáveis: {{paciente}}, {{procedimento}}, {{data}}, {{profissional}}, {{observacoes}}" rows={4} className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"/><button className="inline-flex items-center gap-2 rounded-lg bg-teal-700 px-3 py-2 text-sm font-semibold text-white"><Plus size={15}/>Salvar modelo</button></form>
+        <div className="space-y-2">{templates.map(t => <button key={t.id} onClick={() => setSelectedTemplate(t.id)} className={'w-full rounded-xl border p-3 text-left transition-colors cursor-pointer ' + (selectedTemplate === t.id ? 'border-[var(--accent-amber)] bg-amber-50/50' : 'border-[var(--border-hairline)] hover:bg-[var(--bg-subtle)]')}><span className="block text-sm font-semibold text-[var(--ink-primary)]">{t.name}</span><span className="text-xs text-[var(--ink-muted)]">{t.category}</span></button>)}</div>
+        <form onSubmit={addTemplate} className="mt-5 space-y-2 border-t border-[var(--border-row)] pt-4"><p className="text-xs font-bold uppercase text-[var(--ink-muted)]">Novo modelo personalizado</p><input value={newTemplateName} onChange={e=>setNewTemplateName(e.target.value)} placeholder="Nome do modelo" className="w-full rounded-lg border border-[var(--border-control)] px-3 py-2 text-sm text-[var(--ink-primary)] outline-none focus:border-[var(--ink-primary)]"/><textarea value={newTemplateBody} onChange={e=>setNewTemplateBody(e.target.value)} placeholder="Texto. Variáveis: {{paciente}}, {{procedimento}}, {{data}}, {{profissional}}, {{observacoes}}" rows={4} className="w-full rounded-lg border border-[var(--border-control)] px-3 py-2 text-sm text-[var(--ink-primary)] outline-none focus:border-[var(--ink-primary)]"/><button className="inline-flex items-center gap-2 rounded-lg bg-[var(--ink-primary)] hover:bg-[#1f2937] px-3.5 py-2 text-sm font-semibold text-white cursor-pointer"><Plus size={15} className="text-[var(--accent-amber)]"/>Salvar modelo</button></form>
       </Panel>
       <Panel title="Gerar documento" subtitle="Revise os dados antes de imprimir ou salvar em PDF" icon={ClipboardList} action={<button onClick={printDocument} className="inline-flex items-center gap-2 rounded-lg bg-teal-700 px-3 py-2 text-xs font-semibold text-white"><Printer size={14}/>Imprimir / PDF</button>}>
         <div className="grid gap-3 sm:grid-cols-2"><label className="text-xs font-semibold text-slate-600">Paciente<select value={selectedPatient} onChange={e=>setSelectedPatient(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"><option value="">Selecionar paciente</option>{patients.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label><label className="text-xs font-semibold text-slate-600">Modelo<select value={selectedTemplate} onChange={e=>setSelectedTemplate(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm">{templates.map(t=><option key={t.id} value={t.id}>{t.name}</option>)}</select></label><label className="text-xs font-semibold text-slate-600">Procedimento<input value={procedure} onChange={e=>setProcedure(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"/></label><label className="text-xs font-semibold text-slate-600">Profissional<select value={professional} onChange={e=>setProfessional(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm">{dentists.map(d=><option key={d.id}>{d.name}</option>)}</select></label></div>

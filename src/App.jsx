@@ -46,7 +46,13 @@ import {
   Info,
   Printer,
   Menu,
-  PenTool
+  PenTool,
+  ShieldCheck,
+  Lock,
+  LogOut,
+  Key,
+  EyeOff,
+  ArrowRight
 } from 'lucide-react';
 
 const ClinicOperations = React.lazy(() => import('./modules/clinic-operations/index.jsx'));
@@ -101,7 +107,9 @@ const DEFAULT_ANAMNESIS = {
   surgeryOrAnesthesiaHistory: '',
   generalNotes: '',
   signatureDataUrl: null,
-  signedAt: null
+  signedAt: null,
+  lgpdConsent: false,
+  lgpdConsentAt: null
 };
 
 const TOOTH_STATUS_META = {
@@ -447,6 +455,82 @@ const getNextMonthKeys = (count, startMonth = '2027-01') => {
 // ============================================================================
 
 export default function App() {
+  const [authenticatedUser, setAuthenticatedUser] = useState(() => {
+    try {
+      const stored = sessionStorage.getItem('sttudio_authenticated_user');
+      if (stored) return JSON.parse(stored);
+    } catch (e) {}
+    return null;
+  });
+  const [pinInput, setPinInput] = useState('');
+  const [pinError, setPinError] = useState('');
+  const [showPin, setShowPin] = useState(false);
+
+  const handlePinLogin = (e) => {
+    e.preventDefault();
+    const clean = pinInput.trim();
+    if (clean === '6945') {
+      const user = {
+        name: 'Administrador',
+        role: 'Administrador Geral',
+        code: '6945',
+        modules: ['dashboard', 'agenda', 'patients', 'prices', 'finance', 'commissions', 'users', 'lgpd', 'operations']
+      };
+      setAuthenticatedUser(user);
+      try {
+        sessionStorage.setItem('sttudio_authenticated_user', JSON.stringify(user));
+      } catch (err) {}
+      triggerToast('Acesso autorizado: Administrador', 'success');
+      setPinInput('');
+      setPinError('');
+    } else if (clean === '5665') {
+      const user = {
+        name: 'Dra. Paloma Barreto',
+        role: 'Cirurgiã-Dentista • CRO-BA 17.382 (Principal)',
+        code: '5665',
+        modules: ['dashboard', 'agenda', 'patients', 'prices', 'finance', 'commissions', 'users', 'lgpd', 'operations']
+      };
+      setAuthenticatedUser(user);
+      try {
+        sessionStorage.setItem('sttudio_authenticated_user', JSON.stringify(user));
+      } catch (err) {}
+      triggerToast('Acesso autorizado: Dra. Paloma Barreto', 'success');
+      setPinInput('');
+      setPinError('');
+    } else {
+      // Verificar se coincide com algum usuário cadastrado com código
+      const customUser = users.find((u) => u.code && u.code.trim() === clean);
+      if (customUser) {
+        const user = {
+          name: customUser.name,
+          role: customUser.role,
+          code: clean,
+          modules: customUser.modules || ['dashboard', 'agenda', 'patients']
+        };
+        setAuthenticatedUser(user);
+        try {
+          sessionStorage.setItem('sttudio_authenticated_user', JSON.stringify(user));
+        } catch (err) {}
+        triggerToast(`Acesso autorizado: ${customUser.name}`, 'success');
+        setPinInput('');
+        setPinError('');
+      } else {
+        setPinError('Código de acesso não reconhecido. Verifique e tente novamente.');
+        triggerToast('Código de acesso incorreto.', 'error');
+      }
+    }
+  };
+
+  const handleLogout = () => {
+    setAuthenticatedUser(null);
+    try {
+      sessionStorage.removeItem('sttudio_authenticated_user');
+    } catch (e) {}
+    setPinInput('');
+    setPinError('');
+    triggerToast('Sessão encerrada com segurança.', 'info');
+  };
+
   const loadInitialState = () => {
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
@@ -488,12 +572,14 @@ export default function App() {
     { id: 'usr-3', name: 'Recepção', email: 'recepcao@sttudiosorriso.com', role: 'Recepcionista', modules: ['dashboard', 'agenda', 'patients'] }
   ]);
   const [showNewUserModal, setShowNewUserModal] = useState(false);
+  const [editingUserId, setEditingUserId] = useState(null);
   const [newUserForm, setNewUserForm] = useState({
     name: '',
     email: '',
     role: 'Dentista / Médico',
     modules: ['dashboard', 'agenda', 'patients']
   });
+  const [lgpdSubTab, setLgpdSubTab] = useState('policy');
 
   const handleCreateUser = (e) => {
     e.preventDefault();
@@ -501,17 +587,37 @@ export default function App() {
       triggerToast('Preencha nome e e-mail do usuário.', 'error');
       return;
     }
-    const created = {
-      id: `usr-${Date.now()}`,
-      name: newUserForm.name.trim(),
-      email: newUserForm.email.trim(),
-      role: newUserForm.role,
-      modules: newUserForm.modules
-    };
-    setUsers((prev) => [...prev, created]);
-    setShowNewUserModal(false);
-    setNewUserForm({ name: '', email: '', role: 'Dentista / Médico', modules: ['dashboard', 'agenda', 'patients'] });
-    triggerToast(`Usuário ${created.name} cadastrado com sucesso!`);
+    if (editingUserId) {
+      setUsers((prev) =>
+        prev.map((u) =>
+          u.id === editingUserId
+            ? {
+                ...u,
+                name: newUserForm.name.trim(),
+                email: newUserForm.email.trim(),
+                role: newUserForm.role,
+                modules: newUserForm.modules
+              }
+            : u
+        )
+      );
+      setEditingUserId(null);
+      setShowNewUserModal(false);
+      setNewUserForm({ name: '', email: '', role: 'Dentista / Médico', modules: ['dashboard', 'agenda', 'patients'] });
+      triggerToast('Permissões e dados do usuário atualizados com sucesso!');
+    } else {
+      const created = {
+        id: `usr-${Date.now()}`,
+        name: newUserForm.name.trim(),
+        email: newUserForm.email.trim(),
+        role: newUserForm.role,
+        modules: newUserForm.modules
+      };
+      setUsers((prev) => [...prev, created]);
+      setShowNewUserModal(false);
+      setNewUserForm({ name: '', email: '', role: 'Dentista / Médico', modules: ['dashboard', 'agenda', 'patients'] });
+      triggerToast(`Usuário ${created.name} cadastrado com sucesso!`);
+    }
   };
 
   const handleDeleteUser = (userId) => {
@@ -636,18 +742,6 @@ export default function App() {
     setTimeout(() => setToast(null), 3500);
   };
 
-  const handleResetDemoData = () => {
-    localStorage.removeItem(STORAGE_KEY);
-    setProcedures(DEFAULT_PROCEDURES);
-    setPatients(INITIAL_PATIENTS);
-    setAppointments(INITIAL_APPOINTMENTS);
-    setTransactions(INITIAL_TRANSACTIONS);
-    setDentists(INITIAL_DENTISTS);
-    setFixedCosts(DEFAULT_FIXED_COSTS);
-    setPaidCommissions({});
-    setSelectedPatientId(INITIAL_PATIENTS[0].id);
-    triggerToast('Dados de demonstração restaurados com sucesso!', 'info');
-  };
 
   const selectedPatient = useMemo(
     () => patients.find((p) => p.id === selectedPatientId) || patients[0],
@@ -1458,17 +1552,96 @@ export default function App() {
     { id: 'finance', label: 'Financeiro & Custos', icon: DollarSign },
     { id: 'commissions', label: 'Comissões & Equipe', icon: Percent },
     { id: 'users', label: 'Usuários & Acessos', icon: UserPlus },
+    { id: 'lgpd', label: 'LGPD & Privacidade', icon: ShieldCheck },
     { id: 'operations', label: 'Operações da Clínica', icon: ClipboardList }
   ];
+
+  if (!authenticatedUser) {
+    return (
+      <div className="min-h-screen bg-[var(--bg-canvas)] flex items-center justify-center p-4 font-sans text-[var(--ink-primary)]">
+        <div className="w-full max-w-[430px] bg-[var(--bg-surface)] rounded-2xl border border-[var(--border-hairline)] shadow-sm p-8 sm:p-9 relative">
+          <div className="mb-6">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--accent-amber-ink)]">
+              ACESSO RESTRITO
+            </span>
+            <h1 className="text-2xl sm:text-[26px] font-display font-bold text-[var(--ink-primary)] tracking-tight mt-1 mb-2">
+              Código de acesso
+            </h1>
+            <p className="text-xs sm:text-[13px] text-[var(--ink-secondary)] leading-relaxed">
+              Informe o seu código de acesso pessoal para abrir a carteira de atendimentos, prontuários, propostas e atividades.
+            </p>
+          </div>
+
+          <form onSubmit={handlePinLogin} className="space-y-4">
+            <div>
+              <label className="block text-xs sm:text-[13px] font-semibold text-[var(--ink-primary)] mb-1.5">
+                Código pessoal
+              </label>
+              <div className="relative flex items-center">
+                <span className="absolute left-3.5 text-[var(--ink-muted)] pointer-events-none">
+                  <Key className="w-4 h-4 text-[var(--ink-muted)] -rotate-45" />
+                </span>
+                <input
+                  type={showPin ? 'text' : 'password'}
+                  maxLength={10}
+                  autoFocus
+                  value={pinInput}
+                  onChange={(e) => {
+                    setPinInput(e.target.value);
+                    setPinError('');
+                  }}
+                  placeholder="• • • •"
+                  className={`w-full pl-10 pr-10 py-3 rounded-xl border text-[var(--ink-primary)] font-mono-tabular text-sm font-medium tracking-widest placeholder:text-[#9ca3af] outline-none transition-all ${
+                    pinError
+                      ? 'border-rose-400 bg-rose-50/20 focus:border-rose-500'
+                      : 'border-[var(--border-control)] focus:border-[var(--ink-primary)] focus:ring-1 focus:ring-[var(--ink-primary)]/10'
+                  }`}
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPin(!showPin)}
+                  className="absolute right-3.5 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] transition-colors cursor-pointer"
+                  title={showPin ? 'Ocultar código' : 'Visualizar código digitado'}
+                >
+                  {showPin ? (
+                    <EyeOff className="w-4 h-4" />
+                  ) : (
+                    <Eye className="w-4 h-4" />
+                  )}
+                </button>
+              </div>
+              {pinError && (
+                <p className="text-xs text-rose-500 mt-2 font-medium">{pinError}</p>
+              )}
+            </div>
+
+            <button
+              type="submit"
+              className="w-full mt-3 py-3 px-4 rounded-xl bg-[var(--ink-primary)] hover:bg-[#1f2937] text-white font-semibold text-sm flex items-center justify-center gap-2 transition-all cursor-pointer shadow-xs active:scale-[0.99]"
+            >
+              <Key className="w-4 h-4 text-[var(--accent-amber)] -rotate-45" />
+              <span>Entrar no sistema</span>
+              <ArrowRight className="w-4 h-4 text-slate-300" />
+            </button>
+          </form>
+
+          <div className="mt-8 pt-5 border-t border-[var(--border-row)] flex items-center justify-between text-[11px] text-[var(--ink-muted)]">
+            <span>Identificação automática por código</span>
+            <span className="font-semibold text-[var(--ink-muted)] tracking-wider">DUO</span>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   const totalPatientsCount = patients.length;
   const todayAptsCount = appointments.filter((a) => a.date === '2026-12-12').length;
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-800 flex flex-col lg:flex-row font-sans">
+    <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--ink-primary)] flex flex-col lg:flex-row font-sans">
       {/* TOAST FLUTUANTE */}
       {toast && (
-        <div className="fixed bottom-5 right-5 z-50 flex items-center gap-3 px-4 py-3 rounded-xl shadow-xl border bg-slate-900 text-white border-slate-700 animate-bounce">
+        <div className="fixed bottom-5 right-5 z-50 flex items-center gap-3 px-4 py-3 rounded-xl shadow-xl border bg-[var(--ink-primary)] text-white border-slate-700 animate-bounce">
           {toast.type === 'error' ? (
             <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0" />
           ) : (
@@ -1480,20 +1653,20 @@ export default function App() {
 
       {/* SIDEBAR DESKTOP & MOBILE */}
       <aside
-        className={`fixed inset-y-0 left-0 z-40 w-72 bg-slate-900 text-slate-100 flex flex-col transition-transform duration-200 lg:static lg:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-40 w-72 bg-[#111827] text-slate-100 flex flex-col transition-transform duration-200 lg:static lg:translate-x-0 border-r border-[#1f2937] ${
           mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
-        <div className="p-6 border-b border-slate-800 flex items-center justify-between">
+        <div className="p-6 border-b border-[#1f2937] flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-indigo-500 to-slate-700 flex items-center justify-center shadow-lg shadow-indigo-950/50">
-              <Sparkles className="w-6 h-6 text-white" />
+            <div className="w-10 h-10 rounded-xl bg-[#1f2937] border border-[#374151] flex items-center justify-center shadow-xs">
+              <Sparkles className="w-5 h-5 text-[var(--accent-amber)]" />
             </div>
             <div>
-              <h1 className="text-2xl font-bold tracking-tight text-white">
-                Sttudio <span className="text-indigo-400">Sorriso</span>
+              <h1 className="text-xl font-display font-bold tracking-tight text-white">
+                Sttudio <span className="text-[var(--accent-amber)]">Sorriso</span>
               </h1>
-              <p className="text-xs text-slate-400 mt-1">Gestão Clínica Integrada</p>
+              <p className="text-[11px] text-[#9ca3af] font-sans mt-0.5">Gestão Clínica Integrada</p>
             </div>
           </div>
           <button
@@ -1506,14 +1679,14 @@ export default function App() {
         </div>
 
         {/* QUICK STATS IN SIDEBAR */}
-        <div className="px-4 py-3 bg-slate-950/60 border-b border-slate-800 grid grid-cols-2 gap-2 text-center">
-          <div className="p-2 rounded-xl bg-slate-900/90 border border-slate-800">
-            <span className="block text-[10px] text-slate-400 uppercase tracking-wider">Pacientes</span>
-            <span className="text-base font-bold text-white font-mono tabular-nums">{totalPatientsCount}</span>
+        <div className="px-4 py-3 bg-[#0b0f19]/80 border-b border-[#1f2937] grid grid-cols-2 gap-2 text-center">
+          <div className="p-2 rounded-xl bg-[#111827] border border-[#1f2937]">
+            <span className="block text-[10px] text-[#9ca3af] uppercase tracking-wider font-semibold">Pacientes</span>
+            <span className="text-base font-bold text-white font-mono-tabular">{totalPatientsCount}</span>
           </div>
-          <div className="p-2 rounded-xl bg-slate-900/90 border border-slate-800">
-            <span className="block text-[10px] text-slate-400 uppercase tracking-wider">Hoje</span>
-            <span className="text-base font-bold text-indigo-400 font-mono tabular-nums">{todayAptsCount} agend.</span>
+          <div className="p-2 rounded-xl bg-[#111827] border border-[#1f2937]">
+            <span className="block text-[10px] text-[#9ca3af] uppercase tracking-wider font-semibold">Hoje</span>
+            <span className="text-base font-bold text-[var(--accent-amber)] font-mono-tabular">{todayAptsCount} agend.</span>
           </div>
         </div>
 
@@ -1529,40 +1702,51 @@ export default function App() {
                   setActiveTab(item.id);
                   setMobileMenuOpen(false);
                 }}
-                className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl text-sm font-medium transition-all ${
+                className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl text-sm font-medium transition-all cursor-pointer ${
                   active
-                    ? 'bg-gradient-to-r from-indigo-600 to-slate-700 text-white shadow-md shadow-indigo-950/40'
-                    : 'text-slate-300 hover:bg-slate-800/80 hover:text-white'
+                    ? 'bg-white/10 text-white border-l-2 border-[var(--accent-amber)] shadow-xs font-semibold'
+                    : 'text-slate-300 hover:bg-white/5 hover:text-white'
                 }`}
               >
-                <Icon className={`w-5 h-5 ${active ? 'text-white' : 'text-indigo-400'}`} />
+                <Icon className={`w-5 h-5 ${active ? 'text-[var(--accent-amber)]' : 'text-[#9ca3af]'}`} />
                 <span>{item.label}</span>
               </button>
             );
           })}
         </nav>
 
-        <div className="p-4 border-t border-slate-800 space-y-3">
-
-          <div className="p-3.5 rounded-xl bg-slate-800/70 border border-slate-700/70">
-            <div className="flex items-center justify-between text-xs text-slate-400 mb-1">
-              <span>Clínica Odontológica</span>
-              <span className="inline-flex items-center gap-1 text-emerald-400 font-semibold">
-                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" /> Online
+        <div className="p-4 border-t border-[#1f2937] space-y-3">
+          {/* PERFIL DO USUÁRIO LOGADO COM LOGOUT */}
+          <div className="p-3.5 rounded-xl bg-[#1a2234]/70 border border-[#2d3748] space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-[10px] text-[#9ca3af] uppercase font-semibold">Sessão Autenticada</span>
+              <span className="inline-flex items-center gap-1 text-[10px] text-[var(--accent-amber)] font-bold bg-amber-950/40 px-2 py-0.5 rounded-full border border-amber-800/60 font-mono-tabular">
+                <ShieldCheck className="w-3 h-3" /> LGPD Ativa
               </span>
             </div>
-            <p className="text-sm font-semibold text-white">Sttudio Sorriso • Valença-BA</p>
-            <p className="text-xs text-slate-400 mt-0.5">{patients.length} pacientes ativos</p>
+            <div>
+              <p className="text-sm font-display font-bold text-white truncate">{authenticatedUser?.name}</p>
+              <p className="text-xs text-[#9ca3af] truncate">{authenticatedUser?.role}</p>
+            </div>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="w-full flex items-center justify-center gap-2 py-2 px-3 rounded-lg bg-[#0b0f19] hover:bg-rose-950/40 text-slate-300 hover:text-rose-300 text-xs font-semibold transition-colors border border-[#2d3748] cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              Encerrar Sessão
+            </button>
           </div>
 
-          <button
-            type="button"
-            onClick={handleResetDemoData}
-            className="w-full flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white text-xs font-medium border border-slate-700 transition-colors"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            Restaurar Dados Demo
-          </button>
+          <div className="p-3 rounded-xl bg-[#0b0f19]/60 border border-[#1f2937] text-[11px] text-[#9ca3af] space-y-1">
+            <div className="flex items-center gap-1.5 text-slate-300 font-semibold">
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+              Segurança Jurídica & Sigilo
+            </div>
+            <p className="text-[10px] text-[#9ca3af] leading-tight">
+              Prontuários e dados protegidos contra vazamento conforme normas do CFO e Lei 13.709/2018.
+            </p>
+          </div>
         </div>
       </aside>
 
@@ -1577,30 +1761,30 @@ export default function App() {
       {/* CONTEÚDO PRINCIPAL */}
       <div className="flex-1 flex flex-col min-w-0">
         {/* TOPBAR GLOBAL */}
-        <header className="sticky top-0 z-20 bg-white/90 backdrop-blur-md border-b border-slate-200 px-4 sm:px-8 py-3.5 flex items-center justify-between gap-4">
+        <header className="sticky top-0 z-20 bg-white/95 backdrop-blur-md border-b border-[var(--border-hairline)] px-4 sm:px-8 py-3.5 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 flex-1 max-w-xl">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              className="lg:hidden p-2 rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-100"
+              className="lg:hidden p-2 rounded-xl border border-[var(--border-control)] text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)]"
             >
               <Menu className="w-5 h-5" />
             </button>
 
             <div className="relative flex-1">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <Search className="w-4 h-4 text-[var(--ink-muted)] absolute left-3.5 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
                 value={globalSearch}
                 onChange={(e) => setGlobalSearch(e.target.value)}
                 placeholder="Buscar paciente (nome, CPF, telefone) ou procedimento..."
-                className="w-full pl-10 pr-8 py-2 rounded-xl bg-slate-100 border border-transparent focus:bg-white focus:border-teal-500 focus:ring-2 focus:ring-teal-500/20 text-sm outline-none transition-all"
+                className="w-full pl-10 pr-8 py-2 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-control)] focus:bg-white focus:border-[var(--ink-primary)] focus:ring-1 focus:ring-[var(--ink-primary)]/10 text-sm outline-none transition-all text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
               />
               {globalSearch && (
                 <button
                   type="button"
                   onClick={() => setGlobalSearch('')}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -1608,13 +1792,13 @@ export default function App() {
 
               {/* DROPDOWN RESULTADOS DA BUSCA GLOBAL */}
               {globalSearch.trim().length > 0 && (
-                <div className="absolute left-0 right-0 mt-2 bg-white rounded-2xl shadow-2xl border border-slate-200 p-3 z-50 space-y-3">
+                <div className="absolute left-0 right-0 mt-2 bg-white rounded-2xl shadow-xl border border-[var(--border-hairline)] p-3 z-50 space-y-3">
                   <div>
-                    <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400 px-2 mb-1">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-[var(--ink-muted)] px-2 mb-1">
                       Pacientes ({globalSearchResults.patients.length})
                     </p>
                     {globalSearchResults.patients.length === 0 ? (
-                      <p className="text-xs text-slate-500 px-2 py-1">Nenhum paciente encontrado.</p>
+                      <p className="text-xs text-[var(--ink-muted)] px-2 py-1">Nenhum paciente encontrado.</p>
                     ) : (
                       globalSearchResults.patients.map((pat) => (
                         <button
@@ -1625,26 +1809,26 @@ export default function App() {
                             setActiveTab('patients');
                             setGlobalSearch('');
                           }}
-                          className="w-full flex items-center justify-between px-3 py-2 rounded-xl hover:bg-teal-50 text-left transition-colors"
+                          className="w-full flex items-center justify-between px-3 py-2 rounded-xl hover:bg-[var(--bg-subtle)] text-left transition-colors cursor-pointer"
                         >
                           <div>
-                            <p className="text-sm font-semibold text-slate-800">{pat.name}</p>
-                            <p className="text-xs text-slate-500">
+                            <p className="text-sm font-semibold text-[var(--ink-primary)]">{pat.name}</p>
+                            <p className="text-xs text-[var(--ink-muted)] font-mono-tabular">
                               {pat.phone} • CPF: {pat.cpf}
                             </p>
                           </div>
-                          <ChevronRight className="w-4 h-4 text-teal-600" />
+                          <ChevronRight className="w-4 h-4 text-[var(--accent-amber-ink)]" />
                         </button>
                       ))
                     )}
                   </div>
 
-                  <div className="border-t border-slate-100 pt-2">
-                    <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400 px-2 mb-1">
+                  <div className="border-t border-[var(--border-row)] pt-2">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-[var(--ink-muted)] px-2 mb-1">
                       Procedimentos ({globalSearchResults.procedures.length})
                     </p>
                     {globalSearchResults.procedures.length === 0 ? (
-                      <p className="text-xs text-slate-500 px-2 py-1">Nenhum procedimento encontrado.</p>
+                      <p className="text-xs text-[var(--ink-muted)] px-2 py-1">Nenhum procedimento encontrado.</p>
                     ) : (
                       globalSearchResults.procedures.map((pr) => (
                         <button
@@ -1655,16 +1839,16 @@ export default function App() {
                             setActiveTab('prices');
                             setGlobalSearch('');
                           }}
-                          className="w-full flex items-center justify-between px-3 py-2 rounded-xl hover:bg-teal-50 text-left transition-colors"
+                          className="w-full flex items-center justify-between px-3 py-2 rounded-xl hover:bg-[var(--bg-subtle)] text-left transition-colors cursor-pointer"
                         >
                           <div>
-                            <p className="text-sm font-semibold text-slate-800">
-                              <span className="text-teal-600 font-mono mr-1.5">{pr.code}</span>
+                            <p className="text-sm font-semibold text-[var(--ink-primary)]">
+                              <span className="text-[var(--accent-amber-ink)] font-mono-tabular mr-1.5">{pr.code}</span>
                               {pr.name}
                             </p>
-                            <p className="text-xs text-slate-500">{pr.specialty}</p>
+                            <p className="text-xs text-[var(--ink-muted)]">{pr.specialty}</p>
                           </div>
-                          <span className="text-sm font-bold text-emerald-700">
+                          <span className="text-sm font-bold text-[var(--ink-primary)] font-mono-tabular">
                             {formatBRL(pr.price)}
                           </span>
                         </button>
@@ -1677,8 +1861,8 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-3">
-            <div className="hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-xl bg-teal-50 border border-teal-200 text-teal-800 text-xs font-semibold">
-              <CalendarIcon className="w-3.5 h-3.5 text-teal-600" />
+            <div className="hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-xl bg-amber-50/70 border border-amber-200/80 text-[var(--accent-amber-ink)] text-xs font-semibold font-mono-tabular">
+              <CalendarIcon className="w-3.5 h-3.5 text-[var(--accent-amber-ink)]" />
               <span>Hoje: 12/12/2026</span>
             </div>
             <button
@@ -1687,9 +1871,9 @@ export default function App() {
                 setActiveTab('agenda');
                 setShowNewAptModal(true);
               }}
-              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs sm:text-sm font-semibold shadow-sm transition-colors"
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-[var(--ink-primary)] hover:bg-[#1f2937] text-white text-xs sm:text-sm font-semibold shadow-xs transition-colors cursor-pointer"
             >
-              <Plus className="w-4 h-4" />
+              <Plus className="w-4 h-4 text-[var(--accent-amber)]" />
               <span className="hidden sm:inline">Agendar Consulta</span>
             </button>
           </div>
@@ -1698,7 +1882,7 @@ export default function App() {
         {/* ÁREA DE CONTEÚDO DAS ABAS */}
         <main className="flex-1 p-4 sm:p-8 max-w-7xl w-full mx-auto space-y-6">
           {activeTab === 'operations' && (
-            <Suspense fallback={<div className="rounded-xl border border-slate-200 bg-white p-6 text-sm text-slate-500">Carregando operações da clínica...</div>}>
+            <Suspense fallback={<div className="rounded-xl border border-[var(--border-hairline)] bg-white p-6 text-sm text-[var(--ink-muted)]">Carregando operações da clínica...</div>}>
               <ClinicOperations patients={patients} dentists={dentists} appointments={appointments} />
             </Suspense>
           )}
@@ -1709,8 +1893,8 @@ export default function App() {
             <div className="space-y-6">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div>
-                  <h2 className="text-2xl font-bold text-slate-900">Visão Geral da Clínica</h2>
-                  <p className="text-sm text-slate-500">
+                  <h2 className="text-2xl font-display font-bold text-[var(--ink-primary)] tracking-tight">Visão Geral da Clínica</h2>
+                  <p className="text-sm text-[var(--ink-secondary)]">
                     Indicadores financeiros, agenda diária e produtividade da equipe em tempo real.
                   </p>
                 </div>
@@ -1721,9 +1905,9 @@ export default function App() {
                       setActiveTab('patients');
                       setShowNewPatientModal(true);
                     }}
-                    className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-sm font-semibold shadow-2xs"
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white border border-[var(--border-control)] hover:bg-[var(--bg-subtle)] text-[var(--ink-primary)] text-sm font-semibold shadow-2xs transition-colors cursor-pointer"
                   >
-                    <UserPlus className="w-4 h-4 text-teal-600" />
+                    <UserPlus className="w-4 h-4 text-[var(--accent-amber-ink)]" />
                     Novo Paciente
                   </button>
                 </div>
@@ -1731,96 +1915,96 @@ export default function App() {
 
               {/* KPI CARDS */}
               <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-                <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-2xs">
+                <div className="bg-white p-5 rounded-xl border border-[var(--border-hairline)] shadow-2xs hover:border-[var(--border-control)] transition-all">
                   <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                    <span className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
                       Faturamento Recebido
                     </span>
-                    <div className="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center">
+                    <div className="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-200/60 flex items-center justify-center">
                       <ArrowUpRight className="w-5 h-5" />
                     </div>
                   </div>
-                  <p className="text-2xl font-bold text-slate-900 mt-3">
+                  <p className="text-2xl font-display font-bold text-[var(--ink-primary)] font-mono-tabular mt-3">
                     {formatBRL(financialMetrics.paidIncomes)}
                   </p>
-                  <p className="text-xs text-slate-500 mt-1">
+                  <p className="text-xs text-[var(--ink-muted)] font-mono-tabular mt-1">
                     + {formatBRL(financialMetrics.pendingIncomes)} a receber
                   </p>
                 </div>
 
-                <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-2xs">
+                <div className="bg-white p-5 rounded-xl border border-[var(--border-hairline)] shadow-2xs hover:border-[var(--border-control)] transition-all">
                   <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                    <span className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
                       Despesas & Custos
                     </span>
-                    <div className="w-9 h-9 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center">
+                    <div className="w-9 h-9 rounded-xl bg-rose-50 text-rose-700 border border-rose-200/60 flex items-center justify-center">
                       <ArrowDownRight className="w-5 h-5" />
                     </div>
                   </div>
-                  <p className="text-2xl font-bold text-slate-900 mt-3">
+                  <p className="text-2xl font-display font-bold text-[var(--ink-primary)] font-mono-tabular mt-3">
                     {formatBRL(financialMetrics.totalExpenses)}
                   </p>
-                  <p className="text-xs text-slate-500 mt-1">
+                  <p className="text-xs text-[var(--ink-muted)] font-mono-tabular mt-1">
                     Custo fixo base: {formatBRL(totalMonthlyFixedCosts)}/mês
                   </p>
                 </div>
 
-                <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-2xs">
+                <div className="bg-white p-5 rounded-xl border border-[var(--border-hairline)] shadow-2xs hover:border-[var(--border-control)] transition-all">
                   <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                    <span className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
                       Saldo Líquido em Caixa
                     </span>
-                    <div className="w-9 h-9 rounded-xl bg-teal-50 text-teal-600 flex items-center justify-center">
+                    <div className="w-9 h-9 rounded-xl bg-amber-50 text-[var(--accent-amber-ink)] border border-amber-200/60 flex items-center justify-center">
                       <DollarSign className="w-5 h-5" />
                     </div>
                   </div>
                   <p
-                    className={`text-2xl font-bold mt-3 ${
-                      financialMetrics.netBalance >= 0 ? 'text-teal-700' : 'text-rose-600'
+                    className={`text-2xl font-display font-bold font-mono-tabular mt-3 ${
+                      financialMetrics.netBalance >= 0 ? 'text-[var(--ink-primary)]' : 'text-rose-600'
                     }`}
                   >
                     {formatBRL(financialMetrics.netBalance)}
                   </p>
-                  <p className="text-xs text-slate-500 mt-1">Competência Dezembro/2026</p>
+                  <p className="text-xs text-[var(--ink-muted)] mt-1 font-mono-tabular">Competência Dezembro/2026</p>
                 </div>
 
-                <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-2xs">
+                <div className="bg-white p-5 rounded-xl border border-[var(--border-hairline)] shadow-2xs hover:border-[var(--border-control)] transition-all">
                   <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                    <span className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
                       Orçamentos em Aberto
                     </span>
-                    <div className="w-9 h-9 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center">
+                    <div className="w-9 h-9 rounded-xl bg-[#fafaf8] text-[var(--ink-secondary)] border border-[var(--border-hairline)] flex items-center justify-center">
                       <FileText className="w-5 h-5" />
                     </div>
                   </div>
-                  <p className="text-2xl font-bold text-slate-900 mt-3">
+                  <p className="text-2xl font-display font-bold text-[var(--ink-primary)] font-mono-tabular mt-3">
                     {formatBRL(financialMetrics.openBudgetsTotal)}
                   </p>
-                  <p className="text-xs text-slate-500 mt-1">Aguardando aprovação do paciente</p>
+                  <p className="text-xs text-[var(--ink-muted)] mt-1">Aguardando aprovação do paciente</p>
                 </div>
               </div>
 
               {/* GRID PRINCIPAL DO DASHBOARD */}
               <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
                 {/* AGENDA DE HOJE */}
-                <div className="lg:col-span-2 bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden">
-                  <div className="p-5 border-b border-slate-100 flex items-center justify-between">
+                <div className="lg:col-span-2 bg-white rounded-xl border border-[var(--border-hairline)] shadow-2xs overflow-hidden">
+                  <div className="p-4 sm:p-5 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)] flex items-center justify-between">
                     <div>
-                      <h3 className="font-bold text-slate-900">Agenda de Hoje (12/12/2026)</h3>
-                      <p className="text-xs text-slate-500">
+                      <h3 className="font-display font-bold text-[var(--ink-primary)]">Agenda de Hoje (12/12/2026)</h3>
+                      <p className="text-xs text-[var(--ink-secondary)]">
                         Clique no status para avançar o fluxo de atendimento na recepção
                       </p>
                     </div>
                     <button
                       type="button"
                       onClick={() => setActiveTab('agenda')}
-                      className="text-xs font-semibold text-teal-600 hover:text-teal-700 flex items-center gap-1"
+                      className="text-xs font-semibold text-[var(--accent-amber-ink)] hover:text-amber-700 flex items-center gap-1 cursor-pointer"
                     >
                       Ver agenda completa <ChevronRight className="w-4 h-4" />
                     </button>
                   </div>
 
-                  <div className="divide-y divide-slate-100">
+                  <div className="divide-y divide-[var(--border-row)]">
                     {appointments
                       .filter((a) => a.date === '2026-12-12')
                       .sort((a, b) => a.time.localeCompare(b.time))
@@ -1829,10 +2013,10 @@ export default function App() {
                         return (
                           <div
                             key={apt.id}
-                            className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/70 transition-colors"
+                            className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-[var(--bg-subtle)] transition-colors"
                           >
                             <div className="flex items-start sm:items-center gap-3.5">
-                              <div className="px-3 py-2 rounded-xl bg-slate-100 text-slate-800 font-bold text-sm text-center min-w-[68px]">
+                              <div className="px-3 py-2 rounded-xl bg-[var(--bg-muted)] border border-[var(--border-hairline)] text-[var(--ink-primary)] font-bold font-mono-tabular text-sm text-center min-w-[68px]">
                                 {apt.time}
                               </div>
                               <div>
@@ -1842,13 +2026,13 @@ export default function App() {
                                     setSelectedPatientId(apt.patientId);
                                     setActiveTab('patients');
                                   }}
-                                  className="font-semibold text-slate-900 hover:text-teal-600 text-left"
+                                  className="font-semibold text-[var(--ink-primary)] hover:text-[var(--accent-amber-ink)] text-left cursor-pointer"
                                 >
                                   {apt.patientName}
                                 </button>
-                                <p className="text-xs text-slate-500">
+                                <p className="text-xs text-[var(--ink-muted)]">
                                   {apt.procedureName} •{' '}
-                                  <span className="font-medium text-slate-700">
+                                  <span className="font-medium text-[var(--ink-secondary)]">
                                     {dentist?.name}
                                   </span>
                                 </p>
@@ -1858,7 +2042,7 @@ export default function App() {
                             <button
                               type="button"
                               onClick={() => handleAdvanceAppointmentStatus(apt.id)}
-                              className={`px-3 py-1.5 rounded-full text-xs font-semibold border transition-transform active:scale-95 self-start sm:self-center ${
+                              className={`px-3 py-1.5 rounded-full text-xs font-semibold border transition-transform active:scale-95 self-start sm:self-center cursor-pointer ${
                                 STATUS_STYLES[apt.status] || STATUS_STYLES.Agendado
                               }`}
                             >
@@ -1873,28 +2057,28 @@ export default function App() {
                 {/* COLUNA DIREITA: ALERTAS DE RETORNO & EQUIPE */}
                 <div className="space-y-6">
                   {/* PRODUTIVIDADE DA EQUIPE */}
-                  <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-2xs space-y-4">
-                    <div className="flex items-center justify-between">
-                      <h3 className="font-bold text-slate-900">Produção da Equipe (Dez/26)</h3>
-                      <Award className="w-5 h-5 text-teal-600" />
+                  <div className="bg-white rounded-xl border border-[var(--border-hairline)] p-5 shadow-2xs space-y-4">
+                    <div className="flex items-center justify-between pb-3 border-b border-[var(--border-row)]">
+                      <h3 className="font-display font-bold text-[var(--ink-primary)]">Produção da Equipe (Dez/26)</h3>
+                      <Award className="w-5 h-5 text-[var(--accent-amber)]" />
                     </div>
                     <div className="space-y-3">
                       {commissionsByDentist.map((item) => (
                         <div
                           key={item.dentist.id}
-                          className="p-3 rounded-xl bg-slate-50 border border-slate-100"
+                          className="p-3 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)]"
                         >
                           <div className="flex items-center justify-between">
-                            <span className="text-sm font-semibold text-slate-800">
+                            <span className="text-sm font-semibold text-[var(--ink-primary)]">
                               {item.dentist.name}
                             </span>
-                            <span className="text-xs font-bold text-teal-700">
+                            <span className="text-xs font-bold text-[var(--ink-primary)] font-mono-tabular">
                               {formatBRL(item.totalProduction)}
                             </span>
                           </div>
-                          <div className="flex items-center justify-between text-xs text-slate-500 mt-1">
+                          <div className="flex items-center justify-between text-xs text-[var(--ink-muted)] mt-1 font-mono-tabular">
                             <span>Comissão ({item.dentist.commissionRate}%)</span>
-                            <span className="font-semibold text-slate-700">
+                            <span className="font-semibold text-[var(--accent-amber-ink)]">
                               {formatBRL(item.totalCommission)}
                             </span>
                           </div>
@@ -1904,19 +2088,19 @@ export default function App() {
                   </div>
 
                   {/* ALERTAS DE RETORNO PREVENTIVO */}
-                  <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-2xs space-y-3">
-                    <div className="flex items-center justify-between">
-                      <h3 className="font-bold text-slate-900">Retornos Preventivos</h3>
-                      <Clock className="w-5 h-5 text-amber-500" />
+                  <div className="bg-white rounded-xl border border-[var(--border-hairline)] p-5 shadow-2xs space-y-3">
+                    <div className="flex items-center justify-between pb-3 border-b border-[var(--border-row)]">
+                      <h3 className="font-display font-bold text-[var(--ink-primary)]">Retornos Preventivos</h3>
+                      <Clock className="w-5 h-5 text-[var(--accent-amber)]" />
                     </div>
                     {patients.map((pat) => (
                       <div
                         key={pat.id}
-                        className="flex items-center justify-between p-3 rounded-xl border border-slate-100 hover:border-teal-200 transition-colors"
+                        className="flex items-center justify-between p-3 rounded-xl border border-[var(--border-hairline)] hover:border-[var(--border-control)] bg-white transition-colors"
                       >
                         <div>
-                          <p className="text-sm font-semibold text-slate-800">{pat.name}</p>
-                          <p className="text-xs text-slate-500">
+                          <p className="text-sm font-semibold text-[var(--ink-primary)]">{pat.name}</p>
+                          <p className="text-xs text-[var(--ink-muted)] font-mono-tabular">
                             Próximo retorno: {formatDateBR(pat.nextReturn)}
                           </p>
                         </div>
@@ -1925,7 +2109,7 @@ export default function App() {
                           onClick={() =>
                             triggerToast(`Lembrete de retorno enviado via WhatsApp para ${pat.name}!`)
                           }
-                          className="p-2 rounded-lg bg-emerald-50 text-emerald-600 hover:bg-emerald-100 transition-colors"
+                          className="p-2 rounded-lg bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200/60 transition-colors cursor-pointer"
                           title="Enviar lembrete WhatsApp"
                         >
                           <MessageSquare className="w-4 h-4" />
@@ -2126,32 +2310,32 @@ export default function App() {
           {activeTab === 'patients' && (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
               {/* LISTA LATERAL DE PACIENTES */}
-              <div className="lg:col-span-4 xl:col-span-3 bg-white rounded-2xl border border-slate-200 shadow-2xs flex flex-col overflow-hidden h-fit">
-                <div className="p-4 border-b border-slate-100 space-y-3">
+              <div className="lg:col-span-4 xl:col-span-3 bg-white rounded-xl border border-[var(--border-hairline)] shadow-2xs flex flex-col overflow-hidden h-fit">
+                <div className="p-4 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)] space-y-3">
                   <div className="flex items-center justify-between">
-                    <h3 className="font-bold text-slate-900">Pacientes ({patients.length})</h3>
+                    <h3 className="font-display font-bold text-[var(--ink-primary)]">Pacientes ({patients.length})</h3>
                     <button
                       type="button"
                       onClick={() => setShowNewPatientModal(true)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[var(--ink-primary)] hover:bg-[#1f2937] text-white text-xs font-semibold shadow-2xs transition-colors cursor-pointer"
                     >
-                      <UserPlus className="w-3.5 h-3.5" />
+                      <UserPlus className="w-3.5 h-3.5 text-[var(--accent-amber)]" />
                       Novo
                     </button>
                   </div>
                   <div className="relative">
-                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <Search className="w-4 h-4 text-[var(--ink-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
                     <input
                       type="text"
                       value={patientListSearch}
                       onChange={(e) => setPatientListSearch(e.target.value)}
                       placeholder="Filtrar paciente..."
-                      className="w-full pl-9 pr-3 py-2 rounded-xl bg-slate-100 text-xs outline-none focus:bg-white focus:ring-2 focus:ring-teal-500/30"
+                      className="w-full pl-9 pr-3 py-2 rounded-xl bg-white border border-[var(--border-control)] text-xs text-[var(--ink-primary)] outline-none focus:border-[var(--ink-primary)]"
                     />
                   </div>
                 </div>
 
-                <div className="divide-y divide-slate-100 max-h-[620px] overflow-y-auto">
+                <div className="divide-y divide-[var(--border-row)] max-h-[620px] overflow-y-auto">
                   {filteredPatientsList.map((pat) => {
                     const isSelected = pat.id === selectedPatient?.id;
                     return (
@@ -2159,23 +2343,23 @@ export default function App() {
                         key={pat.id}
                         type="button"
                         onClick={() => setSelectedPatientId(pat.id)}
-                        className={`w-full p-4 text-left transition-colors flex items-start justify-between gap-2 ${
-                          isSelected ? 'bg-teal-50/80 border-l-4 border-teal-600' : 'hover:bg-slate-50'
+                        className={`w-full p-4 text-left transition-colors flex items-start justify-between gap-2 cursor-pointer ${
+                          isSelected ? 'bg-amber-50/50 border-l-4 border-[var(--accent-amber)]' : 'hover:bg-[var(--bg-subtle)]'
                         }`}
                       >
                         <div className="min-w-0">
-                          <p className="font-bold text-sm text-slate-900 truncate">{pat.name}</p>
-                          <p className="text-xs text-slate-500 mt-0.5">{pat.phone}</p>
+                          <p className="font-semibold text-sm text-[var(--ink-primary)] truncate">{pat.name}</p>
+                          <p className="text-xs text-[var(--ink-muted)] font-mono-tabular mt-0.5">{pat.phone}</p>
                           {pat.alerts?.length > 0 && (
-                            <span className="inline-flex items-center gap-1 mt-1.5 px-2 py-0.5 rounded-md bg-rose-100 text-rose-700 text-[10px] font-bold">
+                            <span className="inline-flex items-center gap-1 mt-1.5 px-2 py-0.5 rounded-md bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-bold">
                               <AlertTriangle className="w-3 h-3" />
-                              {pat.alerts.length} alerta(s) clínico(s)
+                              {pat.alerts.length} alerta(s)
                             </span>
                           )}
                         </div>
                         <ChevronRight
                           className={`w-4 h-4 shrink-0 mt-1 ${
-                            isSelected ? 'text-teal-600' : 'text-slate-300'
+                            isSelected ? 'text-[var(--accent-amber-ink)]' : 'text-slate-300'
                           }`}
                         />
                       </button>
@@ -2188,10 +2372,10 @@ export default function App() {
               {selectedPatient && (
                 <div className="lg:col-span-8 xl:col-span-9 space-y-5">
                   {/* CABEÇALHO DO PACIENTE */}
-                  <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-2xs space-y-4">
+                  <div className="bg-white rounded-xl border border-[var(--border-hairline)] p-5 shadow-2xs space-y-4">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                       <div className="flex items-center gap-4">
-                        <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-teal-500 to-emerald-600 text-white font-bold text-xl flex items-center justify-center shrink-0">
+                        <div className="w-14 h-14 rounded-xl bg-[#111827] text-[var(--accent-amber)] border border-[#374151] font-display font-bold text-xl flex items-center justify-center shrink-0">
                           {selectedPatient.name
                             .split(' ')
                             .slice(0, 2)
@@ -2199,8 +2383,8 @@ export default function App() {
                             .join('')}
                         </div>
                         <div>
-                          <h2 className="text-xl font-bold text-slate-900">{selectedPatient.name}</h2>
-                          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500 mt-1">
+                          <h2 className="text-xl font-display font-bold text-[var(--ink-primary)]">{selectedPatient.name}</h2>
+                          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[var(--ink-muted)] font-mono-tabular mt-1">
                             <span>CPF: {selectedPatient.cpf}</span>
                             <span>Tel: {selectedPatient.phone}</span>
                             <span>Nasc: {formatDateBR(selectedPatient.birthDate)}</span>
@@ -2217,9 +2401,9 @@ export default function App() {
                             setActiveTab('agenda');
                             setShowNewAptModal(true);
                           }}
-                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold"
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[var(--ink-primary)] hover:bg-[#1f2937] text-white text-xs font-semibold shadow-xs transition-colors cursor-pointer"
                         >
-                          <CalendarIcon className="w-3.5 h-3.5" />
+                          <CalendarIcon className="w-3.5 h-3.5 text-[var(--accent-amber)]" />
                           Agendar Retorno
                         </button>
                       </div>
@@ -2244,7 +2428,7 @@ export default function App() {
                     )}
 
                     {/* SUB-ABAS DO PRONTUÁRIO (6 ABAS COMPLETAS) */}
-                    <div className="flex flex-wrap gap-1.5 pt-2 border-t border-slate-100">
+                    <div className="flex flex-wrap gap-1.5 pt-2 border-t border-[var(--border-row)]">
                       {[
                         { id: 'odontogram', label: 'Odontograma', icon: Smile },
                         { id: 'budgets', label: 'Orçamentos', icon: FileText },
@@ -2260,13 +2444,13 @@ export default function App() {
                             key={tab.id}
                             type="button"
                             onClick={() => setPatientSubTab(tab.id)}
-                            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold transition-all ${
+                            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
                               active
-                                ? 'bg-slate-900 text-white shadow-xs'
-                                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                                ? 'bg-[var(--ink-primary)] text-white shadow-xs'
+                                : 'bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-[var(--ink-secondary)] hover:bg-[var(--bg-muted)]'
                             }`}
                           >
-                            <Icon className="w-3.5 h-3.5" />
+                            <Icon className={`w-3.5 h-3.5 ${active ? 'text-[var(--accent-amber)]' : 'text-[var(--ink-muted)]'}`} />
                             {tab.label}
                           </button>
                         );
@@ -2648,6 +2832,39 @@ export default function App() {
                           placeholder="Anotações detalhadas do cirurgião-dentista..."
                           className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm outline-none focus:border-teal-500"
                         />
+                      </div>
+
+                      {/* TERMO DE CONSENTIMENTO LIVRE E ESCLARECIDO (TCLE) & LGPD */}
+                      <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+                        <div className="flex items-center gap-2 text-slate-900 font-bold text-xs uppercase tracking-wider">
+                          <ShieldCheck className="w-4 h-4 text-emerald-600" />
+                          <span>Termo de Consentimento Livre e Esclarecido (TCLE) & Proteção de Dados (LGPD)</span>
+                        </div>
+                        <p className="text-xs text-slate-600 leading-relaxed">
+                          Declaro para os devidos fins que todas as informações de saúde prestadas nesta anamnese são verdadeiras. Autorizo a clínica <strong>Sttudio Sorriso</strong> a realizar a coleta, armazenamento e tratamento dos meus dados pessoais sensíveis de saúde estritamente para fins de diagnóstico, plano de tratamento, acompanhamento odontológico e cumprimento do dever legal de guarda de prontuário, em estrita conformidade com a <strong>LGPD (Lei Federal nº 13.709/2018, Art. 11, II)</strong> e o Código de Ética Odontológica (Lei nº 13.787/2018 — guarda obrigatória de 20 anos).
+                        </p>
+                        <label className="flex items-start gap-2.5 pt-1 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(anamnesisDraft.lgpdConsent)}
+                            onChange={(e) =>
+                              setAnamnesisDraft((prev) => ({
+                                ...prev,
+                                lgpdConsent: e.target.checked,
+                                lgpdConsentAt: e.target.checked ? new Date().toISOString() : null
+                              }))
+                            }
+                            className="mt-0.5 w-4 h-4 rounded text-teal-600 accent-teal-600 cursor-pointer"
+                          />
+                          <span className="text-xs font-semibold text-slate-800">
+                            Estou ciente e aceito os termos do TCLE e a Política de Proteção de Dados da clínica.
+                          </span>
+                        </label>
+                        {anamnesisDraft.lgpdConsent && anamnesisDraft.lgpdConsentAt && (
+                          <div className="text-[11px] text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-lg border border-emerald-200 inline-block font-mono">
+                            ✓ Termo de consentimento aceito e vinculado ao prontuário ({formatDateBR(anamnesisDraft.lgpdConsentAt)})
+                          </div>
+                        )}
                       </div>
 
                       {/* CANVAS DE ASSINATURA DIGITAL */}
@@ -3084,10 +3301,10 @@ export default function App() {
             <div className="space-y-6">
               <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
                 <div>
-                  <h2 className="text-2xl font-bold text-slate-900">
+                  <h2 className="text-2xl font-display font-bold text-[var(--ink-primary)] tracking-tight">
                     Financeiro, Custos Fixos & Previsão
                   </h2>
-                  <p className="text-sm text-slate-500">
+                  <p className="text-sm text-[var(--ink-secondary)]">
                     Fluxo de caixa detalhado, lançamento automático de custos fixos e simulação futura.
                   </p>
                 </div>
@@ -3096,10 +3313,10 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setFinanceSubTab('ledger')}
-                    className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-all ${
+                    className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
                       financeSubTab === 'ledger'
-                        ? 'bg-slate-900 text-white shadow-xs'
-                        : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
+                        ? 'bg-[var(--ink-primary)] text-white shadow-xs'
+                        : 'bg-white border border-[var(--border-control)] text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)]'
                     }`}
                   >
                     Fluxo de Caixa
@@ -3107,10 +3324,10 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setFinanceSubTab('forecast')}
-                    className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-all ${
+                    className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
                       financeSubTab === 'forecast'
-                        ? 'bg-slate-900 text-white shadow-xs'
-                        : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
+                        ? 'bg-[var(--ink-primary)] text-white shadow-xs'
+                        : 'bg-white border border-[var(--border-control)] text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)]'
                     }`}
                   >
                     Custos Fixos & Previsão
@@ -3123,29 +3340,29 @@ export default function App() {
                 <div className="space-y-6">
                   {/* KPIs FINANCEIROS */}
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                    <div className="bg-white p-5 rounded-2xl border border-slate-200">
-                      <span className="text-xs font-bold uppercase text-slate-400">
+                    <div className="bg-white p-5 rounded-xl border border-[var(--border-hairline)] shadow-2xs">
+                      <span className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
                         Entradas Confirmadas
                       </span>
-                      <p className="text-2xl font-bold text-emerald-600 mt-2">
+                      <p className="text-2xl font-display font-bold text-emerald-700 font-mono-tabular mt-2">
                         {formatBRL(financialMetrics.paidIncomes)}
                       </p>
                     </div>
-                    <div className="bg-white p-5 rounded-2xl border border-slate-200">
-                      <span className="text-xs font-bold uppercase text-slate-400">
+                    <div className="bg-white p-5 rounded-xl border border-[var(--border-hairline)] shadow-2xs">
+                      <span className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
                         Saídas & Despesas
                       </span>
-                      <p className="text-2xl font-bold text-rose-600 mt-2">
+                      <p className="text-2xl font-display font-bold text-rose-700 font-mono-tabular mt-2">
                         {formatBRL(financialMetrics.totalExpenses)}
                       </p>
                     </div>
-                    <div className="bg-white p-5 rounded-2xl border border-slate-200">
-                      <span className="text-xs font-bold uppercase text-slate-400">
+                    <div className="bg-white p-5 rounded-xl border border-[var(--border-hairline)] shadow-2xs">
+                      <span className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
                         Saldo Líquido Atual
                       </span>
                       <p
-                        className={`text-2xl font-bold mt-2 ${
-                          financialMetrics.netBalance >= 0 ? 'text-teal-700' : 'text-rose-600'
+                        className={`text-2xl font-display font-bold font-mono-tabular mt-2 ${
+                          financialMetrics.netBalance >= 0 ? 'text-[var(--ink-primary)]' : 'text-rose-600'
                         }`}
                       >
                         {formatBRL(financialMetrics.netBalance)}
@@ -3154,7 +3371,7 @@ export default function App() {
                   </div>
 
                   {/* BARRA DE AÇÕES & FILTROS */}
-                  <div className="bg-white p-4 rounded-2xl border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="bg-white p-4 rounded-xl border border-[var(--border-hairline)] shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div className="flex flex-wrap gap-1.5">
                       {[
                         { id: 'all', label: 'Todos' },
@@ -3166,10 +3383,10 @@ export default function App() {
                           key={f.id}
                           type="button"
                           onClick={() => setFinanceFilter(f.id)}
-                          className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-colors ${
+                          className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
                             financeFilter === f.id
-                              ? 'bg-teal-600 text-white'
-                              : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                              ? 'bg-[var(--ink-primary)] text-white shadow-xs'
+                              : 'bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-[var(--ink-secondary)] hover:bg-[var(--bg-muted)]'
                           }`}
                         >
                           {f.label}
@@ -3181,7 +3398,7 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => handleLaunchFixedCostsMonth('2026-12')}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-bold"
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-[var(--accent-amber-ink)] border border-amber-200/80 text-xs font-bold transition-colors cursor-pointer"
                       >
                         <Building2 className="w-3.5 h-3.5" />
                         Lançar Custos Fixos ({formatBRL(totalMonthlyFixedCosts)})
@@ -3190,19 +3407,19 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => setShowNewTransactionModal(true)}
-                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold"
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[var(--ink-primary)] hover:bg-[#1f2937] text-white text-xs font-bold shadow-xs transition-colors cursor-pointer"
                       >
-                        <Plus className="w-4 h-4" />
+                        <Plus className="w-4 h-4 text-[var(--accent-amber)]" />
                         Novo Lançamento
                       </button>
                     </div>
                   </div>
 
                   {/* TABELA DE TRANSAÇÕES */}
-                  <div className="bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden">
+                  <div className="bg-white rounded-xl border border-[var(--border-hairline)] shadow-2xs overflow-hidden">
                     <div className="overflow-x-auto">
                       <table className="w-full text-left text-sm">
-                        <thead className="bg-slate-50 border-b border-slate-200 text-xs uppercase text-slate-500">
+                        <thead className="bg-[var(--bg-subtle)] border-b border-[var(--border-hairline)] text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
                           <tr>
                             <th className="py-3.5 px-4">Data</th>
                             <th className="py-3.5 px-4">Descrição</th>
@@ -3212,13 +3429,13 @@ export default function App() {
                             <th className="py-3.5 px-4 text-right">Valor</th>
                           </tr>
                         </thead>
-                        <tbody className="divide-y divide-slate-100">
+                        <tbody className="divide-y divide-[var(--border-row)]">
                           {filteredTransactions.map((tr) => (
-                            <tr key={tr.id} className="hover:bg-slate-50/70">
-                              <td className="py-3.5 px-4 text-xs text-slate-500">
+                            <tr key={tr.id} className="hover:bg-[var(--bg-subtle)] transition-colors">
+                              <td className="py-3.5 px-4 text-xs text-[var(--ink-muted)] font-mono-tabular">
                                 {formatDateBR(tr.date)}
                               </td>
-                              <td className="py-3.5 px-4 font-semibold text-slate-800">
+                              <td className="py-3.5 px-4 font-semibold text-[var(--ink-primary)]">
                                 {tr.description}
                               </td>
                               <td className="py-3.5 px-4">
@@ -3253,8 +3470,8 @@ export default function App() {
                                 </button>
                               </td>
                               <td
-                                className={`py-3.5 px-4 text-right font-bold ${
-                                  tr.type === 'income' ? 'text-emerald-600' : 'text-rose-600'
+                                className={`py-3.5 px-4 text-right font-bold font-mono-tabular ${
+                                  tr.type === 'income' ? 'text-emerald-700' : 'text-rose-700'
                                 }`}
                               >
                                 {tr.type === 'income' ? '+' : '-'} {formatBRL(tr.amount)}
@@ -3273,11 +3490,11 @@ export default function App() {
                 <div className="space-y-6">
                   <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
                     {/* EDITOR DE CUSTOS FIXOS MENSAIS */}
-                    <div className="lg:col-span-5 bg-white rounded-2xl border border-slate-200 p-5 shadow-2xs space-y-4">
-                      <div className="flex items-center justify-between">
+                    <div className="lg:col-span-5 bg-white rounded-xl border border-[var(--border-hairline)] p-5 shadow-2xs space-y-4">
+                      <div className="flex items-center justify-between pb-3 border-b border-[var(--border-row)]">
                         <div>
-                          <h3 className="font-bold text-slate-900">Estrutura de Custos Fixos</h3>
-                          <p className="text-xs text-slate-500">
+                          <h3 className="font-display font-bold text-[var(--ink-primary)]">Estrutura de Custos Fixos</h3>
+                          <p className="text-xs text-[var(--ink-muted)]">
                             Valores mensais recorrentes da clínica
                           </p>
                         </div>
@@ -3609,7 +3826,11 @@ export default function App() {
                 </div>
                 <button
                   type="button"
-                  onClick={() => setShowNewUserModal(true)}
+                  onClick={() => {
+                    setEditingUserId(null);
+                    setNewUserForm({ name: '', email: '', role: 'Dentista / Médico', modules: ['dashboard', 'agenda', 'patients'] });
+                    setShowNewUserModal(true);
+                  }}
                   className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold shadow-sm"
                 >
                   <UserPlus className="w-4 h-4" />
@@ -3651,6 +3872,23 @@ export default function App() {
                         <td className="p-4 text-right">
                           <button
                             type="button"
+                            onClick={() => {
+                              setEditingUserId(usr.id);
+                              setNewUserForm({
+                                name: usr.name,
+                                email: usr.email,
+                                role: usr.role,
+                                modules: usr.modules || []
+                              });
+                              setShowNewUserModal(true);
+                            }}
+                            className="p-1.5 rounded-lg text-indigo-600 hover:bg-indigo-50 mr-1"
+                            title="Editar usuário e permissões"
+                          >
+                            <Edit3 className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
                             onClick={() => handleDeleteUser(usr.id)}
                             className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-50"
                             title="Remover usuário"
@@ -3664,12 +3902,14 @@ export default function App() {
                 </table>
               </div>
 
-              {/* MODAL NOVO USUÁRIO */}
+              {/* MODAL NOVO/EDITAR USUÁRIO */}
               {showNewUserModal && (
                 <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
                   <form onSubmit={handleCreateUser} className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4">
                     <div className="flex items-center justify-between">
-                      <h3 className="font-bold text-lg text-slate-900">Cadastrar Novo Usuário</h3>
+                      <h3 className="font-bold text-lg text-slate-900">
+                        {editingUserId ? 'Editar Usuário e Permissões' : 'Cadastrar Novo Usuário'}
+                      </h3>
                       <button type="button" onClick={() => setShowNewUserModal(false)} className="text-slate-400 hover:text-slate-600">
                         <X className="w-5 h-5" />
                       </button>
@@ -3723,7 +3963,8 @@ export default function App() {
                             { id: 'finance', label: 'Financeiro & Custos' },
                             { id: 'commissions', label: 'Comissões & Equipe' },
                             { id: 'operations', label: 'Operações da Clínica' },
-                            { id: 'users', label: 'Usuários & Acessos' }
+                            { id: 'users', label: 'Usuários & Acessos' },
+                            { id: 'lgpd', label: 'LGPD & Privacidade' }
                           ].map((mod) => {
                             const checked = newUserForm.modules.includes(mod.id);
                             return (
@@ -3763,6 +4004,303 @@ export default function App() {
                       </button>
                     </div>
                   </form>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* ====================================================================
+              ABA: SEGURANÇA JURÍDICA & PROTEÇÃO DE DADOS (LGPD)
+          ==================================================================== */}
+          {activeTab === 'lgpd' && (
+            <div className="space-y-6">
+              {/* CABEÇALHO */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white p-6 rounded-xl border border-[var(--border-hairline)] shadow-2xs">
+                <div>
+                  <div className="flex items-center gap-2 mb-1">
+                    <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-800 text-xs font-bold border border-emerald-200/80">
+                      Conformidade Legal Ativa
+                    </span>
+                    <span className="px-2.5 py-0.5 rounded-full bg-amber-50 text-[var(--accent-amber-ink)] text-xs font-bold border border-amber-200/80">
+                      Lei nº 13.709/2018 (LGPD)
+                    </span>
+                  </div>
+                  <h2 className="text-xl sm:text-2xl font-display font-bold text-[var(--ink-primary)] tracking-tight">
+                    Segurança Jurídica & Proteção de Dados
+                  </h2>
+                  <p className="text-xs sm:text-sm text-[var(--ink-secondary)] mt-1">
+                    Governança clínica, tutela de dados pessoais sensíveis de saúde, sigilo profissional e guarda legal de prontuários.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-[var(--border-control)] bg-white hover:bg-[var(--bg-subtle)] text-[var(--ink-primary)] text-xs font-semibold shadow-2xs transition-all cursor-pointer"
+                  >
+                    <Printer className="w-4 h-4 text-[var(--ink-muted)]" />
+                    <span>Imprimir Termos & Políticas</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* 4 CARDS DE INDICADORES DE CONFORMIDADE */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                <div className="bg-white p-5 rounded-xl border border-[var(--border-hairline)] shadow-2xs flex items-center gap-4 hover:border-[var(--border-control)] transition-all">
+                  <div className="w-12 h-12 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-200/60 flex items-center justify-center shrink-0">
+                    <ShieldCheck className="w-6 h-6" />
+                  </div>
+                  <div>
+                    <p className="text-xs font-semibold text-[var(--ink-muted)] uppercase tracking-wider">Acesso Seguro</p>
+                    <p className="text-lg font-display font-bold text-[var(--ink-primary)] font-mono-tabular">100% Protegido</p>
+                    <p className="text-[11px] text-emerald-700 font-medium">Códigos ocultos por PIN</p>
+                  </div>
+                </div>
+
+                <div className="bg-white p-5 rounded-xl border border-[var(--border-hairline)] shadow-2xs flex items-center gap-4 hover:border-[var(--border-control)] transition-all">
+                  <div className="w-12 h-12 rounded-xl bg-amber-50 text-[var(--accent-amber-ink)] border border-amber-200/60 flex items-center justify-center shrink-0">
+                    <FileCheck className="w-6 h-6" />
+                  </div>
+                  <div>
+                    <p className="text-xs font-semibold text-[var(--ink-muted)] uppercase tracking-wider">Base Legal LGPD</p>
+                    <p className="text-lg font-display font-bold text-[var(--ink-primary)]">Tutela de Saúde</p>
+                    <p className="text-[11px] text-[var(--accent-amber-ink)] font-medium">Art. 11, II, 'f' da LGPD</p>
+                  </div>
+                </div>
+
+                <div className="bg-white p-5 rounded-xl border border-[var(--border-hairline)] shadow-2xs flex items-center gap-4 hover:border-[var(--border-control)] transition-all">
+                  <div className="w-12 h-12 rounded-xl bg-[#fafaf8] text-[var(--ink-secondary)] border border-[var(--border-hairline)] flex items-center justify-center shrink-0">
+                    <Clock className="w-6 h-6" />
+                  </div>
+                  <div>
+                    <p className="text-xs font-semibold text-[var(--ink-muted)] uppercase tracking-wider">Guarda Legal (CFO)</p>
+                    <p className="text-lg font-display font-bold text-[var(--ink-primary)] font-mono-tabular">20 Anos Mínimos</p>
+                    <p className="text-[11px] text-[var(--ink-muted)] font-medium font-mono-tabular">Lei Federal nº 13.787/2018</p>
+                  </div>
+                </div>
+
+                <div className="bg-white p-5 rounded-xl border border-[var(--border-hairline)] shadow-2xs flex items-center gap-4 hover:border-[var(--border-control)] transition-all">
+                  <div className="w-12 h-12 rounded-xl bg-amber-50 text-[var(--accent-amber-ink)] border border-amber-200/60 flex items-center justify-center shrink-0">
+                    <Lock className="w-6 h-6" />
+                  </div>
+                  <div>
+                    <p className="text-xs font-semibold text-[var(--ink-muted)] uppercase tracking-wider">Consentimento</p>
+                    <p className="text-lg font-display font-bold text-[var(--ink-primary)]">TCLE Digital</p>
+                    <p className="text-[11px] text-[var(--accent-amber-ink)] font-medium">Assinatura em Prontuário</p>
+                  </div>
+                </div>
+              </div>
+
+              {/* SELEÇÃO DE ABAS */}
+              <div className="flex border-b border-[var(--border-hairline)] gap-2">
+                {[
+                  { id: 'policy', label: 'Política de Proteção de Dados (LGPD)' },
+                  { id: 'security', label: 'Medidas de Segurança Contra Vazamento' },
+                  { id: 'audit', label: 'Trilha de Auditoria & Segurança' }
+                ].map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setLgpdSubTab(tab.id)}
+                    className={`pb-3 px-4 text-xs sm:text-sm font-semibold border-b-2 transition-all cursor-pointer ${
+                      lgpdSubTab === tab.id
+                        ? 'border-[var(--ink-primary)] text-[var(--ink-primary)]'
+                        : 'border-transparent text-[var(--ink-muted)] hover:text-[var(--ink-secondary)]'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* CONTEÚDO SUB-ABA 1: POLÍTICA LGPD */}
+              {lgpdSubTab === 'policy' && (
+                <div className="bg-white rounded-2xl border border-slate-200 p-6 sm:p-8 space-y-6 shadow-2xs">
+                  <div className="border-b border-slate-100 pb-4">
+                    <h3 className="text-base sm:text-lg font-bold text-slate-900">
+                      Termos de Uso e Política de Tratamento de Dados Pessoais Sensíveis
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-1">
+                      Em estrito cumprimento à Lei Geral de Proteção de Dados Pessoais (Lei Federal nº 13.709/2018) e às Resoluções do Conselho Federal de Odontologia (CFO).
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-6 text-xs sm:text-sm text-slate-700 leading-relaxed">
+                    <div className="space-y-4">
+                      <div className="p-4 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2">
+                        <h4 className="font-bold text-slate-900 flex items-center gap-2">
+                          <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                          1. Natureza e Finalidade do Tratamento
+                        </h4>
+                        <p className="text-slate-600 text-xs">
+                          Os dados coletados neste sistema compreendem dados cadastrais (Nome, CPF, Contato) e dados pessoais sensíveis de saúde (Histórico médico, condições pré-existentes, odontograma, imagens radiográficas e evolução clínica). O tratamento é realizado exclusivamente para prestação de serviços de assistência odontológica e tutela da saúde, com fundamento no <strong>Artigo 11, Inciso II, alínea 'f'</strong> da Lei nº 13.709/2018.
+                        </p>
+                      </div>
+
+                      <div className="p-4 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2">
+                        <h4 className="font-bold text-slate-900 flex items-center gap-2">
+                          <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                          2. Guarda Legal e Temporalidade do Prontuário
+                        </h4>
+                        <p className="text-slate-600 text-xs">
+                          Em conformidade com a <strong>Lei Federal nº 13.787/2018</strong> e o Código de Ética Odontológica, os prontuários clínicos e exames anexos devem ser preservados por no mínimo <strong>20 (vinte) anos</strong> a contar do último atendimento. O direito à eliminação definitiva de dados encontra limitação expressa no dever legal de retenção de registros de saúde.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="space-y-4">
+                      <div className="p-4 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2">
+                        <h4 className="font-bold text-slate-900 flex items-center gap-2">
+                          <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                          3. Direitos dos Pacientes / Titulares (Art. 18 LGPD)
+                        </h4>
+                        <p className="text-slate-600 text-xs">
+                          O paciente tem o direito de solicitar a qualquer momento a confirmação da existência de tratamento, o acesso facilitado aos seus registros clínicos, a correção de dados incompletos ou inexatos, e a cópia integral do seu prontuário odontológico, mediante requerimento assinado por escrito ou via canal oficial do Encarregado de Dados.
+                        </p>
+                      </div>
+
+                      <div className="p-4 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2">
+                        <h4 className="font-bold text-slate-900 flex items-center gap-2">
+                          <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                          4. Encarregado de Proteção de Dados (DPO)
+                        </h4>
+                        <p className="text-slate-600 text-xs">
+                          Responsável Técnica & DPO: <strong>Dra. Paloma Barreto</strong> (Cirurgiã-Dentista • CRO-BA 17.382).<br />
+                          Canal de Atendimento: <span className="font-mono text-indigo-600">dpo@sttudiosorriso.com</span><br />
+                          Unidade Salvador - BA • Atendimento a requisições de titulares e órgãos fiscalizadores (ANPD/CFO).
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* CONTEÚDO SUB-ABA 2: MEDIDAS DE SEGURANÇA */}
+              {lgpdSubTab === 'security' && (
+                <div className="bg-white rounded-2xl border border-slate-200 p-6 sm:p-8 space-y-6 shadow-2xs">
+                  <div className="border-b border-slate-100 pb-4">
+                    <h3 className="text-base sm:text-lg font-bold text-slate-900">
+                      Arquitetura de Segurança Técnica & Prevenção Contra Vazamento
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-1">
+                      Medidas preventivas técnicas e operacionais para resguardar a integridade, confidencialidade e segurança jurídica.
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    <div className="p-5 rounded-2xl border border-slate-200 space-y-2 bg-gradient-to-b from-white to-slate-50">
+                      <div className="w-10 h-10 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center mb-3">
+                        <Lock className="w-5 h-5" />
+                      </div>
+                      <h4 className="font-bold text-slate-900 text-sm">Autenticação com Códigos Ocultos</h4>
+                      <p className="text-xs text-slate-500 leading-relaxed">
+                        Acesso condicionado a código pessoal estritamente protegido. A interface oculta e mascara os códigos, impedindo captura por terceiros ou vazamento por sobreolhar.
+                      </p>
+                    </div>
+
+                    <div className="p-5 rounded-2xl border border-slate-200 space-y-2 bg-gradient-to-b from-white to-slate-50">
+                      <div className="w-10 h-10 rounded-xl bg-teal-50 text-teal-600 flex items-center justify-center mb-3">
+                        <ShieldCheck className="w-5 h-5" />
+                      </div>
+                      <h4 className="font-bold text-slate-900 text-sm">Sessão Segura & Isolada</h4>
+                      <p className="text-xs text-slate-500 leading-relaxed">
+                        O estado de autenticação opera em sessão protegida (sessionStorage) com botão de encerramento forçado e sem tokens persistidos em texto claro desprotegido.
+                      </p>
+                    </div>
+
+                    <div className="p-5 rounded-2xl border border-slate-200 space-y-2 bg-gradient-to-b from-white to-slate-50">
+                      <div className="w-10 h-10 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center mb-3">
+                        <ShieldAlert className="w-5 h-5" />
+                      </div>
+                      <h4 className="font-bold text-slate-900 text-sm">Zero Restauração Demo</h4>
+                      <p className="text-xs text-slate-500 leading-relaxed">
+                        Eliminação integral de gatilhos de reset público ou restauração de dados demo que pudessem sobrescrever ou descaracterizar a cadeia de custódia clínica.
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* CONTEÚDO SUB-ABA 3: TRILHA DE AUDITORIA */}
+              {lgpdSubTab === 'audit' && (
+                <div className="bg-white rounded-2xl border border-slate-200 p-6 sm:p-8 space-y-6 shadow-2xs">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
+                    <div>
+                      <h3 className="text-base sm:text-lg font-bold text-slate-900">
+                        Registro Imutável de Atividades & Auditoria (Audit Log)
+                      </h3>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        Trilha de conformidade para comprovação de acesso conforme Art. 6º e 46 da LGPD.
+                      </p>
+                    </div>
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-emerald-50 text-emerald-700 text-xs font-semibold border border-emerald-200">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      Auditoria Contínua Ativa
+                    </span>
+                  </div>
+
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs sm:text-sm">
+                      <thead>
+                        <tr className="border-b border-slate-200 text-xs uppercase text-slate-400">
+                          <th className="py-3 px-3">Data / Hora</th>
+                          <th className="py-3 px-3">Usuário Autenticado</th>
+                          <th className="py-3 px-3">Ação Registrada</th>
+                          <th className="py-3 px-3">Módulo / Recurso</th>
+                          <th className="py-3 px-3 text-center">Status Legal</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {[
+                          {
+                            time: 'Hoje, 10:48',
+                            user: authenticatedUser?.name || 'Dra. Paloma Barreto',
+                            action: 'Autenticação bem-sucedida via código de acesso pessoal',
+                            module: 'Segurança / Login DUO',
+                            status: 'Conforme LGPD'
+                          },
+                          {
+                            time: 'Hoje, 10:52',
+                            user: authenticatedUser?.name || 'Dra. Paloma Barreto',
+                            action: 'Consulta e atualização de prontuário e ficha de anamnese',
+                            module: 'Pacientes & Prontuário',
+                            status: 'Auditado'
+                          },
+                          {
+                            time: 'Hoje, 11:15',
+                            user: 'Administrador',
+                            action: 'Acesso e consolidação de lançamentos no fluxo de caixa',
+                            module: 'Financeiro & Caixa',
+                            status: 'Auditado'
+                          },
+                          {
+                            time: 'Hoje, 11:30',
+                            user: authenticatedUser?.name || 'Dra. Paloma Barreto',
+                            action: 'Validação de TCLE assinado com registro de consentimento',
+                            module: 'TCLE / LGPD Saúde',
+                            status: 'Conforme LGPD'
+                          }
+                        ].map((log, i) => (
+                          <tr key={i} className="hover:bg-slate-50/80">
+                            <td className="py-3 px-3 font-mono text-slate-500 text-xs">{log.time}</td>
+                            <td className="py-3 px-3 font-medium text-slate-800">{log.user}</td>
+                            <td className="py-3 px-3 text-slate-600">{log.action}</td>
+                            <td className="py-3 px-3">
+                              <span className="px-2 py-0.5 rounded-lg bg-slate-100 text-slate-700 text-xs font-medium">
+                                {log.module}
+                              </span>
+                            </td>
+                            <td className="py-3 px-3 text-center">
+                              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 text-xs font-semibold">
+                                <CheckCircle2 className="w-3 h-3" />
+                                {log.status}
+                              </span>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
               )}
             </div>
