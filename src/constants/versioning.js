@@ -1,5 +1,5 @@
-export const SYSTEM_VERSION = 'v2.0.0-beta';
-export const SYSTEM_BRANCH = 'beta';
+export const SYSTEM_VERSION = 'v2.1.0';
+export const SYSTEM_BRANCH = 'main';
 export const SYSTEM_BUILD_DATE = '13/12/2026';
 
 export const CLINIC_INFO = {
@@ -19,6 +19,19 @@ export const CLINIC_INFO = {
 
 export const SYSTEM_CHANGELOG = [
   {
+    version: 'v2.1.0',
+    date: '13/12/2026',
+    branch: 'main',
+    title: 'Sincronismo Automático Google Agenda, Editor Word em Papel Timbrado & Rotas Limpas',
+    changes: [
+      'Sincronização automática e contínua com o Google Agenda buscando todos os eventos sem filtro de período',
+      'Editor estilo Word exclusivo em Papel Timbrado A4 para todos os documentos da clínica',
+      'Construtor rápido de medicamentos no Receituário e espaço dedicado para assinatura no final do documento',
+      'Impressão compatível com iframe e navegador sem dependência de pop-ups bloqueados',
+      'Rotas de navegação sincronizadas com a URL e remoção de módulos e arquivos redundantes'
+    ]
+  },
+  {
     version: 'v2.0.0-beta',
     date: '13/12/2026',
     branch: 'beta',
@@ -28,7 +41,6 @@ export const SYSTEM_CHANGELOG = [
       'Paleta visual atualizada em rosé suave, marrom amadeirado e vinho institucional',
       'Folha de rosto padrão aplicada em todos os documentos, receituários, orçamentos e comprovantes',
       'Seção única de assinaturas no prontuário para procedimentos executados e orçamentos autorizados',
-      'Sincronização com Google Agenda para importação da semana de 14 a 20 de dezembro',
       'TCLE & LGPD voltado ao resguardo jurídico do sistema e sigilo local',
       'Cards do Dashboard clicáveis para abertura direta das telas e filtros correspondentes',
       'Responsividade otimizada para dispositivos móveis'

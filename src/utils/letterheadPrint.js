@@ -1,6 +1,6 @@
 import { CLINIC_INFO } from '../constants/versioning.js';
 
-const escapeHtml = (str) =>
+export const escapeHtml = (str) =>
   String(str ?? '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
@@ -8,11 +8,11 @@ const escapeHtml = (str) =>
     .replace(/"/g, '&quot;');
 
 /**
- * Gera e abre a folha de rosto oficial da Sttudio Sorriso (baseada no Receituário oficial)
- * para qualquer documento do sistema (Receituário, Orçamento, Comprovante, Declaração, TCLE/LGPD).
+ * Gera o HTML completo A4 do Papel Timbrado oficial da Sttudio Sorriso.
+ * Utilizado como modelo único e universal para todos os documentos da clínica.
  */
-export function openLetterheadDocument({
-  documentTitle = 'DOCUMENTO CLÍNICO',
+export function buildLetterheadHtml({
+  documentTitle = '',
   patientName = '',
   patientCpf = '',
   dateText = '',
@@ -22,11 +22,11 @@ export function openLetterheadDocument({
   dentistCro = CLINIC_INFO.croShort,
   patientSignatureUrl = null,
   patientSignatureLabel = 'Assinatura do Paciente / Responsável',
-  patientSignedAt = null
+  patientSignedAt = null,
+  includePatientSignatureSpace = false,
+  includeDentistSignatureSpace = true,
+  includeDentistSignatureLine = false
 }) {
-  const w = window.open('', '_blank');
-  if (!w) return false;
-
   const formattedDate =
     dateText || new Date().toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric' });
 
@@ -37,33 +37,41 @@ export function openLetterheadDocument({
     ? bodyHtml
     : `<div class="plain-body">${escapeHtml(plainText).replace(/\n/g, '<br/>')}</div>`;
 
-  const signatureSection = patientSignatureUrl
+  const hasPatientBox = Boolean(patientSignatureUrl || includePatientSignatureSpace);
+
+  const dentistBlockHtml = includeDentistSignatureSpace
+    ? `<div class="dentist-stamp">
+         ${includeDentistSignatureLine ? '<div class="sig-line sig-line-dentist"></div>' : ''}
+         <div>Data: ${escapeHtml(formattedDate)}</div>
+         <div><strong>${escapeHtml(dentistName)}</strong></div>
+         <div>${escapeHtml(dentistCro)}</div>
+       </div>`
+    : '';
+
+  const signatureSection = hasPatientBox
     ? `<div class="sig-row">
          <div class="sig-box">
-           <img src="${patientSignatureUrl}" alt="Assinatura do paciente" class="sig-img" />
+           ${patientSignatureUrl ? `<img src="${patientSignatureUrl}" alt="Assinatura" class="sig-img" />` : '<div class="sig-spacer"></div>'}
            <div class="sig-line"></div>
            <div class="sig-caption">${escapeHtml(patientSignatureLabel)}</div>
            ${patientSignedAt ? `<div class="sig-date">Assinado digitalmente em ${escapeHtml(patientSignedAt)}</div>` : ''}
          </div>
-         <div class="sig-box">
-           <div class="dentist-stamp">
-             <div>Data: ${escapeHtml(formattedDate)}</div>
-             <div><strong>${escapeHtml(dentistName)}</strong></div>
-             <div>${escapeHtml(dentistCro)}</div>
-           </div>
-         </div>
+         ${includeDentistSignatureSpace ? `<div class="sig-box">${dentistBlockHtml}</div>` : ''}
        </div>`
-    : `<div class="dentist-block">
-         <div>Data: ${escapeHtml(formattedDate)}</div>
-         <div><strong>${escapeHtml(dentistName)}</strong></div>
-         <div>${escapeHtml(dentistCro)}</div>
-       </div>`;
+    : includeDentistSignatureSpace
+      ? `<div class="dentist-block">
+           ${includeDentistSignatureLine ? '<div class="sig-line sig-line-left"></div>' : ''}
+           <div>Data: ${escapeHtml(formattedDate)}</div>
+           <div><strong>${escapeHtml(dentistName)}</strong></div>
+           <div>${escapeHtml(dentistCro)}</div>
+         </div>`
+      : '';
 
-  const html = `<!doctype html>
+  return `<!doctype html>
 <html lang="pt-BR">
 <head>
   <meta charset="utf-8" />
-  <title>${escapeHtml(documentTitle)} — ${escapeHtml(CLINIC_INFO.name)}</title>
+  <title>${escapeHtml(documentTitle || 'DOCUMENTO')} — ${escapeHtml(CLINIC_INFO.name)}</title>
   <style>
     @page {
       size: A4 portrait;
@@ -85,7 +93,7 @@ export function openLetterheadDocument({
       min-height: 297mm;
       margin: 0 auto;
       background: linear-gradient(180deg, #ffffff 0%, #fcf7f8 46%, #eed8dc 82%, #e3c4ca 100%);
-      padding: 18mm 18mm 34mm 18mm;
+      padding: 18mm 18mm 32mm 18mm;
       overflow: hidden;
       display: flex;
       flex-direction: column;
@@ -123,7 +131,7 @@ export function openLetterheadDocument({
       align-items: center;
       justify-content: center;
       gap: 12px;
-      margin-bottom: 14mm;
+      margin-bottom: 13mm;
     }
     .brand-avatar {
       width: 56px;
@@ -146,7 +154,7 @@ export function openLetterheadDocument({
       font-weight: 800;
       letter-spacing: 0.04em;
       text-transform: uppercase;
-      margin: 0 0 12mm 0;
+      margin: 0 0 11mm 0;
     }
     .patient-line {
       font-size: 14px;
@@ -161,7 +169,11 @@ export function openLetterheadDocument({
       line-height: 1.7;
       color: #1f1716;
       flex: 1;
+      word-break: break-word;
     }
+    .doc-body p { margin: 0 0 8px 0; }
+    .doc-body ul, .doc-body ol { margin: 6px 0 10px 0; padding-left: 22px; }
+    .doc-body hr { border: 0; border-top: 1px solid rgba(114, 38, 55, 0.25); margin: 12px 0; }
     .plain-body {
       white-space: normal;
       line-height: 1.75;
@@ -196,10 +208,13 @@ export function openLetterheadDocument({
       display: flex;
       justify-content: space-between;
       align-items: flex-end;
-      gap: 24px;
+      gap: 28px;
     }
     .sig-box {
       flex: 1;
+    }
+    .sig-spacer {
+      height: 44px;
     }
     .sig-img {
       max-height: 64px;
@@ -210,7 +225,16 @@ export function openLetterheadDocument({
     .sig-line {
       border-top: 1px solid #3a2b28;
       width: 100%;
-      margin-bottom: 4px;
+      margin-bottom: 5px;
+    }
+    .sig-line-left {
+      width: 240px;
+      margin-bottom: 8px;
+    }
+    .sig-line-dentist {
+      width: 220px;
+      margin-left: auto;
+      margin-bottom: 8px;
     }
     .sig-caption {
       font-size: 11.5px;
@@ -279,7 +303,7 @@ export function openLetterheadDocument({
         </div>
       </header>
 
-      <h1 class="doc-title">${escapeHtml(documentTitle)}</h1>
+      ${documentTitle ? `<h1 class="doc-title">${escapeHtml(documentTitle)}</h1>` : ''}
 
       ${
         patientName
@@ -315,15 +339,65 @@ export function openLetterheadDocument({
       </div>
     </footer>
   </div>
-  <script>
-    window.onload = function () {
-      setTimeout(function () { window.print(); }, 250);
-    };
-  </script>
 </body>
 </html>`;
+}
 
-  w.document.write(html);
-  w.document.close();
+/**
+ * Imprime qualquer documento da empresa diretamente na folha de rosto oficial (Papel Timbrado A4)
+ * usando um iframe oculto para funcionar sem bloqueio de pop-up dentro de iframes e navegadores.
+ */
+export function openLetterheadDocument(options) {
+  if (typeof document === 'undefined') return false;
+  const html = buildLetterheadHtml(options);
+
+  const existing = document.getElementById('sttudio-letterhead-print-frame');
+  if (existing && existing.parentNode) {
+    existing.parentNode.removeChild(existing);
+  }
+
+  const iframe = document.createElement('iframe');
+  iframe.id = 'sttudio-letterhead-print-frame';
+  iframe.setAttribute('aria-hidden', 'true');
+  iframe.style.position = 'fixed';
+  iframe.style.right = '0';
+  iframe.style.bottom = '0';
+  iframe.style.width = '0';
+  iframe.style.height = '0';
+  iframe.style.border = '0';
+  iframe.style.visibility = 'hidden';
+  document.body.appendChild(iframe);
+
+  const frameDoc = iframe.contentDocument || iframe.contentWindow?.document;
+  if (!frameDoc) return false;
+
+  frameDoc.open();
+  frameDoc.write(html);
+  frameDoc.close();
+
+  const triggerPrint = () => {
+    try {
+      iframe.contentWindow?.focus();
+      iframe.contentWindow?.print();
+    } catch (e) {
+      console.error('Erro ao acionar impressão do papel timbrado:', e);
+    }
+  };
+
+  setTimeout(triggerPrint, 320);
   return true;
+}
+
+/**
+ * Abre um link externo (ex: WhatsApp) usando ancora HTML sem depender de window.open.
+ */
+export function openExternalLinkSafe(url) {
+  if (typeof document === 'undefined' || !url) return;
+  const link = document.createElement('a');
+  link.href = url;
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
 }

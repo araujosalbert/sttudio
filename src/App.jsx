@@ -64,12 +64,12 @@ import {
   CLINIC_INFO,
   SYSTEM_CHANGELOG
 } from './constants/versioning.js';
-import { openLetterheadDocument } from './utils/letterheadPrint.js';
+import { openLetterheadDocument, openExternalLinkSafe } from './utils/letterheadPrint.js';
 import {
   initGoogleCalendarAuth,
   signInGoogleCalendar,
   signOutGoogleCalendar,
-  fetchGoogleCalendarWeekDec14To20
+  fetchAllGoogleCalendarEvents
 } from './utils/googleCalendar.js';
 
 
@@ -457,10 +457,54 @@ const sendAutomatedWhatsAppReminder = (appointment, patient, dentist) => {
     `Olá, ${patient?.name || appointment?.patientName || 'Paciente'}! Aqui é da Sttudio Sorriso. Lembramos da sua consulta agendada para ${dateFormatted} às ${appointment.time} com ${dentist?.name || 'nossa equipe'}. Procedimento: ${appointment.procedureName || 'Atendimento'}. Por favor, confirme sua presença respondendo esta mensagem. Obrigado!`
   );
   if (phoneClean) {
-    window.open(`https://wa.me/55${phoneClean}?text=${msg}`, '_blank');
+    openExternalLinkSafe(`https://wa.me/55${phoneClean}?text=${msg}`);
   } else {
-    window.open(`https://wa.me/?text=${msg}`, '_blank');
+    openExternalLinkSafe(`https://wa.me/?text=${msg}`);
   }
+};
+
+const getTodayIso = () => {
+  const now = new Date();
+  const offset = now.getTimezoneOffset() * 60000;
+  return new Date(now.getTime() - offset).toISOString().slice(0, 10);
+};
+
+const shiftIsoDate = (isoDate, deltaDays) => {
+  const base = new Date(`${isoDate}T12:00:00`);
+  base.setDate(base.getDate() + deltaDays);
+  return base.toISOString().slice(0, 10);
+};
+
+const TAB_ROUTES = {
+  dashboard: '/',
+  agenda: '/agenda',
+  patients: '/pacientes',
+  operations: '/papel-timbrado',
+  prices: '/precos',
+  finance: '/financeiro',
+  commissions: '/comissoes',
+  users: '/usuarios',
+  lgpd: '/lgpd'
+};
+
+const ROUTE_TO_TAB = {
+  '/': 'dashboard',
+  '/dashboard': 'dashboard',
+  '/agenda': 'agenda',
+  '/pacientes': 'patients',
+  '/papel-timbrado': 'operations',
+  '/documentos': 'operations',
+  '/operacoes': 'operations',
+  '/precos': 'prices',
+  '/financeiro': 'finance',
+  '/comissoes': 'commissions',
+  '/usuarios': 'users',
+  '/lgpd': 'lgpd'
+};
+
+const resolveTabFromPath = (pathname) => {
+  const clean = (pathname || '/').replace(/\/+$/, '') || '/';
+  return ROUTE_TO_TAB[clean] || 'dashboard';
 };
 
 const formatDateBR = (isoDate) => {
@@ -597,9 +641,41 @@ export default function App() {
   };
 
   const initial = useMemo(() => loadInitialState(), []);
+  const todayIso = useMemo(() => getTodayIso(), []);
 
-  const [activeTab, setActiveTab] = useState('dashboard');
+  const [activeTab, setActiveTabState] = useState(() =>
+    typeof window !== 'undefined' ? resolveTabFromPath(window.location.pathname) : 'dashboard'
+  );
+  const [preselectedDocPatientId, setPreselectedDocPatientId] = useState('');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  const setActiveTab = (nextTab) => {
+    const allowedModules = authenticatedUser?.modules;
+    const safeTab =
+      Array.isArray(allowedModules) && allowedModules.length > 0 && !allowedModules.includes(nextTab)
+        ? allowedModules[0]
+        : nextTab;
+    setActiveTabState(safeTab);
+    if (typeof window !== 'undefined') {
+      const targetPath = TAB_ROUTES[safeTab] || '/';
+      if (window.location.pathname !== targetPath) {
+        window.history.pushState({ tab: safeTab }, '', targetPath);
+      }
+    }
+  };
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const normalizedPath = TAB_ROUTES[activeTab] || '/';
+    if (!ROUTE_TO_TAB[(window.location.pathname || '/').replace(/\/+$/, '') || '/']) {
+      window.history.replaceState({ tab: activeTab }, '', normalizedPath);
+    }
+    const onPopState = () => {
+      setActiveTabState(resolveTabFromPath(window.location.pathname));
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
 
   const [procedures, setProcedures] = useState(initial.procedures);
   const [patients, setPatients] = useState(initial.patients);
@@ -679,15 +755,15 @@ export default function App() {
   const [globalSearch, setGlobalSearch] = useState('');
   const [toast, setToast] = useState(null);
 
-  // Estados da Agenda & Google Calendar (token em memória apenas)
-  const [selectedDate, setSelectedDate] = useState('2026-12-12');
+  // Estados da Agenda & Google Calendar (token em memória apenas, sincronismo automático completo)
+  const [selectedDate, setSelectedDate] = useState(todayIso);
   const [selectedDentistFilter, setSelectedDentistFilter] = useState('all');
   const [showNewAptModal, setShowNewAptModal] = useState(false);
   const [newAptForm, setNewAptForm] = useState({
     patientId: initial.patients[0]?.id || '',
     dentistId: initial.dentists[0]?.id || 'dent-1',
     procedureId: initial.procedures[0]?.id || 'proc-1',
-    date: '2026-12-12',
+    date: todayIso,
     time: '11:00',
     notes: ''
   });
@@ -695,6 +771,8 @@ export default function App() {
   const [gcalToken, setGcalToken] = useState(null);
   const [gcalLoading, setGcalLoading] = useState(false);
   const [gcalLastSync, setGcalLastSync] = useState(null);
+  const [gcalSyncedCount, setGcalSyncedCount] = useState(0);
+  const gcalSyncingRef = useRef(false);
 
   // Estados de Pacientes & Prontuário
   const [selectedPatientId, setSelectedPatientId] = useState(initial.patients[0]?.id || null);
@@ -739,7 +817,7 @@ export default function App() {
 
   const [showNewEvolutionModal, setShowNewEvolutionModal] = useState(false);
   const [newEvolutionForm, setNewEvolutionForm] = useState({
-    date: '2026-12-12',
+    date: todayIso,
     dentistId: 'dent-1',
     procedureId: 'proc-3',
     chargedValue: 260,
@@ -771,7 +849,7 @@ export default function App() {
   const [financeFilter, setFinanceFilter] = useState('all');
   const [showNewTransactionModal, setShowNewTransactionModal] = useState(false);
   const [newTransactionForm, setNewTransactionForm] = useState({
-    date: '2026-12-12',
+    date: todayIso,
     description: '',
     category: 'Atendimento Particular',
     type: 'income',
@@ -784,7 +862,7 @@ export default function App() {
   const [newFixedCostForm, setNewFixedCostForm] = useState({ name: '', category: 'Outros', amount: '' });
 
   // Estados de Comissões
-  const [commissionMonth, setCommissionMonth] = useState('2026-12');
+  const [commissionMonth, setCommissionMonth] = useState(todayIso.slice(0, 7));
 
   // Persistência em localStorage
   useEffect(() => {
@@ -1156,7 +1234,10 @@ export default function App() {
       dentistCro: dentist?.cro || CLINIC_INFO.croShort,
       patientSignatureUrl: bud.authorizationSignatureUrl || null,
       patientSignatureLabel: `Autorização do Paciente — ${pat.name}`,
-      patientSignedAt: bud.authorizedAt ? formatDateBR(bud.authorizedAt) : null
+      patientSignedAt: bud.authorizedAt ? formatDateBR(bud.authorizedAt) : null,
+      includePatientSignatureSpace: true,
+      includeDentistSignatureSpace: true,
+      includeDentistSignatureLine: true
     });
   };
 
@@ -1185,7 +1266,10 @@ export default function App() {
       dentistCro: dentist?.cro || CLINIC_INFO.croShort,
       patientSignatureUrl: ev.signatureDataUrl || null,
       patientSignatureLabel: `Confirmação de Execução — ${pat.name}`,
-      patientSignedAt: ev.signedAt ? formatDateBR(ev.signedAt) : null
+      patientSignedAt: ev.signedAt ? formatDateBR(ev.signedAt) : null,
+      includePatientSignatureSpace: true,
+      includeDentistSignatureSpace: true,
+      includeDentistSignatureLine: true
     });
   };
 
@@ -1207,7 +1291,11 @@ export default function App() {
       dateText: SYSTEM_BUILD_DATE,
       bodyHtml,
       dentistName: CLINIC_INFO.dentistName,
-      dentistCro: CLINIC_INFO.croShort
+      dentistCro: CLINIC_INFO.croShort,
+      includePatientSignatureSpace: true,
+      patientSignatureLabel: 'Assinatura do Operador / Responsável',
+      includeDentistSignatureSpace: true,
+      includeDentistSignatureLine: true
     });
   };
 
@@ -1218,7 +1306,7 @@ export default function App() {
       setGcalUser(user);
       setGcalToken(accessToken);
       triggerToast(`Google Agenda conectado: ${user?.email || 'Conta Google'}`);
-      await handleImportGoogleCalendarWeek(accessToken);
+      await handleSyncGoogleCalendar(accessToken, { silent: false });
     } catch (err) {
       triggerToast(err?.message || 'Não foi possível conectar ao Google Agenda.', 'error');
     } finally {
@@ -1232,33 +1320,45 @@ export default function App() {
     } catch (e) {}
     setGcalUser(null);
     setGcalToken(null);
+    setGcalSyncedCount(0);
     triggerToast('Conta Google desconectada da agenda.', 'info');
   };
 
-  const handleImportGoogleCalendarWeek = async (overrideToken) => {
-    setGcalLoading(true);
+  const handleSyncGoogleCalendar = async (overrideToken, { silent = false } = {}) => {
+    const activeToken = overrideToken || gcalToken;
+    if (!activeToken || gcalSyncingRef.current) return;
+    gcalSyncingRef.current = true;
+    if (!silent) setGcalLoading(true);
     try {
-      const items = await fetchGoogleCalendarWeekDec14To20(overrideToken || gcalToken);
+      const items = await fetchAllGoogleCalendarEvents(activeToken);
       const defaultDentistId = dentists[0]?.id || 'dent-1';
 
-      let importedCount = 0;
+      let addedCount = 0;
+      let updatedCount = 0;
+      let totalActiveGoogleEvents = 0;
+
       setAppointments((prev) => {
-        const existingGoogleIds = new Set(prev.map((a) => a.googleEventId).filter(Boolean));
-        const mapped = [];
+        const nextByGoogleId = new Map();
+        const cancelledGoogleIds = new Set();
 
         items.forEach((ev) => {
-          if (!ev.id || existingGoogleIds.has(ev.id)) return;
+          if (!ev.id) return;
+          if (ev.status === 'cancelled') {
+            cancelledGoogleIds.add(ev.id);
+            return;
+          }
           const startIso = ev.start?.dateTime || ev.start?.date || '';
           const datePart = startIso.slice(0, 10);
           if (!datePart) return;
 
+          totalActiveGoogleEvents += 1;
           const timePart = ev.start?.dateTime ? startIso.slice(11, 16) : '08:00';
           let durationMins = 45;
           if (ev.start?.dateTime && ev.end?.dateTime) {
             const diff = Math.round(
               (new Date(ev.end.dateTime).getTime() - new Date(ev.start.dateTime).getTime()) / 60000
             );
-            if (diff > 0 && diff <= 360) durationMins = diff;
+            if (diff > 0 && diff <= 480) durationMins = diff;
           }
 
           const rawSummary = (ev.summary || 'Agendamento Google Agenda').trim();
@@ -1266,7 +1366,7 @@ export default function App() {
             rawSummary.toLowerCase().includes(p.name.toLowerCase().split(' ')[0])
           );
 
-          mapped.push({
+          nextByGoogleId.set(ev.id, {
             id: `apt-gcal-${ev.id}`,
             googleEventId: ev.id,
             date: datePart,
@@ -1278,32 +1378,104 @@ export default function App() {
             procedureId: '',
             procedureName: matchedPatient ? rawSummary : 'Consulta (Google Agenda)',
             status: 'Confirmado',
-            notes: ev.description || 'Importado do Google Agenda (14 a 20/12/2026)'
+            notes: ev.description || 'Sincronizado automaticamente do Google Agenda'
           });
-          importedCount += 1;
         });
 
-        return [...prev, ...mapped];
+        const updatedExisting = [];
+        const seenGoogleIds = new Set();
+
+        prev.forEach((apt) => {
+          if (!apt.googleEventId) {
+            updatedExisting.push(apt);
+            return;
+          }
+          if (cancelledGoogleIds.has(apt.googleEventId)) {
+            return;
+          }
+          const remote = nextByGoogleId.get(apt.googleEventId);
+          if (remote) {
+            seenGoogleIds.add(apt.googleEventId);
+            const changed =
+              apt.date !== remote.date ||
+              apt.time !== remote.time ||
+              apt.duration !== remote.duration ||
+              apt.patientName !== remote.patientName ||
+              apt.procedureName !== remote.procedureName ||
+              apt.notes !== remote.notes;
+            if (changed) updatedCount += 1;
+            updatedExisting.push({
+              ...apt,
+              ...remote,
+              status: apt.status || remote.status
+            });
+          } else {
+            updatedExisting.push(apt);
+          }
+        });
+
+        const newlyAdded = [];
+        nextByGoogleId.forEach((remote, gId) => {
+          if (!seenGoogleIds.has(gId)) {
+            addedCount += 1;
+            newlyAdded.push(remote);
+          }
+        });
+
+        return [...updatedExisting, ...newlyAdded];
       });
 
+      setGcalSyncedCount(totalActiveGoogleEvents);
       setGcalLastSync(new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }));
-      if (selectedDate < '2026-12-14' || selectedDate > '2026-12-20') {
-        setSelectedDate('2026-12-14');
-      }
 
-      if (importedCount > 0) {
-        triggerToast(`${importedCount} agendamento(s) importado(s) da semana 14–20 de dezembro!`);
-      } else if (items.length === 0) {
-        triggerToast('Nenhum evento encontrado no Google Agenda entre 14 e 20/12/2026.', 'info');
-      } else {
-        triggerToast('Todos os eventos de 14 a 20/12/2026 já estavam sincronizados.', 'info');
+      if (!silent) {
+        if (addedCount > 0 || updatedCount > 0) {
+          triggerToast(
+            `Google Agenda sincronizado: ${addedCount} novo(s), ${updatedCount} atualizado(s) (${totalActiveGoogleEvents} evento(s) no total).`
+          );
+        } else if (totalActiveGoogleEvents === 0) {
+          triggerToast('Nenhum evento encontrado na conta Google Agenda.', 'info');
+        } else {
+          triggerToast(`Agenda sincronizada automaticamente (${totalActiveGoogleEvents} evento(s)).`, 'info');
+        }
+      } else if (addedCount > 0 || updatedCount > 0) {
+        triggerToast(`Agenda atualizada automaticamente: +${addedCount} novo(s), ${updatedCount} atualizado(s).`);
       }
     } catch (err) {
-      triggerToast(err?.message || 'Erro ao importar eventos do Google Agenda.', 'error');
+      if (!silent) {
+        triggerToast(err?.message || 'Erro ao sincronizar eventos do Google Agenda.', 'error');
+      }
     } finally {
-      setGcalLoading(false);
+      gcalSyncingRef.current = false;
+      if (!silent) setGcalLoading(false);
     }
   };
+
+  // Sincronização automática contínua com Google Agenda enquanto conectado
+  useEffect(() => {
+    if (!gcalToken) return undefined;
+    handleSyncGoogleCalendar(gcalToken, { silent: true });
+
+    const intervalId = setInterval(() => {
+      handleSyncGoogleCalendar(gcalToken, { silent: true });
+    }, 60000);
+
+    const onWindowFocus = () => {
+      handleSyncGoogleCalendar(gcalToken, { silent: true });
+    };
+    window.addEventListener('focus', onWindowFocus);
+
+    return () => {
+      clearInterval(intervalId);
+      window.removeEventListener('focus', onWindowFocus);
+    };
+  }, [gcalToken]);
+
+  useEffect(() => {
+    if (gcalToken && activeTab === 'agenda') {
+      handleSyncGoogleCalendar(gcalToken, { silent: true });
+    }
+  }, [activeTab]);
 
   // ============================================================================
   // 3. FECHAMENTO DE ORÇAMENTO COM VALOR DIGITADO & CUSTOS FIXOS
@@ -1339,7 +1511,7 @@ export default function App() {
     );
 
     if (newStatus === 'Fechado' && !wasAlreadyClosed) {
-      const today = '2026-12-12';
+      const today = getTodayIso();
       setTransactions((prev) => [
         {
           id: `tr-bud-${Date.now()}`,
@@ -1396,7 +1568,7 @@ export default function App() {
     triggerToast('Custo fixo removido.', 'info');
   };
 
-  const handleLaunchFixedCostsMonth = (targetMonth = '2026-12') => {
+  const handleLaunchFixedCostsMonth = (targetMonth = todayIso.slice(0, 7)) => {
     const dateStr = `${targetMonth}-05`;
     const newEntries = fixedCosts.map((fc, idx) => ({
       id: `tr-fc-${targetMonth}-${fc.id}-${Date.now()}-${idx}`,
@@ -1518,8 +1690,8 @@ export default function App() {
       birthDate: newPatientForm.birthDate || '1990-01-01',
       email: newPatientForm.email || '',
       alerts: [],
-      lastVisit: '2026-12-12',
-      nextReturn: '2027-06-12',
+      lastVisit: todayIso,
+      nextReturn: shiftIsoDate(todayIso, 180),
       customPrices: {},
       anamnesis: { ...DEFAULT_ANAMNESIS },
       odontogram: {},
@@ -1565,7 +1737,7 @@ export default function App() {
       id: `bud-${Date.now()}`,
       title: newBudgetTitle.trim(),
       dentistId: newBudgetDentistId,
-      date: '2026-12-12',
+      date: todayIso,
       status: 'Em Aberto',
       discount: 0,
       closedAmount: gross,
@@ -1593,7 +1765,7 @@ export default function App() {
 
     const createdEvo = {
       id: `ev-${Date.now()}`,
-      date: newEvolutionForm.date || '2026-12-12',
+      date: newEvolutionForm.date || todayIso,
       dentistId: dent?.id || 'dent-1',
       dentist: dent?.name || 'Profissional',
       procedure: proc?.name || 'Atendimento Clínico',
@@ -1614,7 +1786,7 @@ export default function App() {
     );
     setShowNewEvolutionModal(false);
     setNewEvolutionForm({
-      date: '2026-12-12',
+      date: todayIso,
       dentistId: 'dent-1',
       procedureId: 'proc-3',
       chargedValue: 260,
@@ -1633,7 +1805,7 @@ export default function App() {
         id: `att-${Date.now()}`,
         name: file.name,
         category: attachmentCategoryInput,
-        date: '2026-12-12',
+        date: todayIso,
         size: `${Math.max(1, Math.round(file.size / 1024))} KB`,
         type: file.type || 'image/png',
         url: reader.result,
@@ -1721,7 +1893,7 @@ export default function App() {
     setTransactions((prev) => [created, ...prev]);
     setShowNewTransactionModal(false);
     setNewTransactionForm({
-      date: '2026-12-12',
+      date: todayIso,
       description: '',
       category: 'Atendimento Particular',
       type: 'income',
@@ -1910,17 +2082,22 @@ export default function App() {
   // ITENS DE NAVEGAÇÃO LATERAL
   // ============================================================================
 
-  const navItems = [
+  const allNavItems = [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { id: 'agenda', label: 'Agenda Inteligente', icon: CalendarIcon },
     { id: 'patients', label: 'Pacientes & Prontuário', icon: Users },
+    { id: 'operations', label: 'Papel Timbrado & Docs', icon: ClipboardList },
     { id: 'prices', label: 'Tabela de Preços', icon: Stethoscope },
     { id: 'finance', label: 'Financeiro & Custos', icon: DollarSign },
     { id: 'commissions', label: 'Comissões & Equipe', icon: Percent },
     { id: 'users', label: 'Usuários & Acessos', icon: UserPlus },
-    { id: 'lgpd', label: 'LGPD & Privacidade', icon: ShieldCheck },
-    { id: 'operations', label: 'Operações da Clínica', icon: ClipboardList }
+    { id: 'lgpd', label: 'LGPD & Privacidade', icon: ShieldCheck }
   ];
+
+  const navItems =
+    Array.isArray(authenticatedUser?.modules) && authenticatedUser.modules.length > 0
+      ? allNavItems.filter((item) => authenticatedUser.modules.includes(item.id))
+      : allNavItems;
 
   if (!authenticatedUser) {
     return (
@@ -2106,7 +2283,7 @@ export default function App() {
   }
 
   const totalPatientsCount = patients.length;
-  const todayAptsCount = appointments.filter((a) => a.date === '2026-12-12').length;
+  const todayAptsCount = appointments.filter((a) => a.date === todayIso).length;
 
   return (
     <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--ink-primary)] flex flex-col lg:flex-row font-sans">
@@ -2353,7 +2530,7 @@ export default function App() {
             </button>
             <div className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#faf7f7] border border-[var(--border-control)] text-[var(--ink-secondary)] text-xs font-semibold font-mono-tabular">
               <CalendarIcon className="w-3.5 h-3.5 text-[var(--accent-wine)]" />
-              <span>12/12/2026</span>
+              <span>{formatDateBR(todayIso)}</span>
             </div>
             <button
               type="button"
@@ -2372,7 +2549,11 @@ export default function App() {
         {/* ÁREA DE CONTEÚDO DAS ABAS */}
         <main className="flex-1 p-3 sm:p-8 max-w-7xl w-full mx-auto space-y-6">
           {activeTab === 'operations' && (
-            <ClinicOperations patients={patients} dentists={dentists} appointments={appointments} />
+            <ClinicOperations
+              patients={patients}
+              dentists={dentists}
+              preselectedPatientId={preselectedDocPatientId}
+            />
           )}
           {/* ================================================================
               MÓDULO 1: DASHBOARD (VISÃO GERAL)
@@ -2523,7 +2704,9 @@ export default function App() {
                 <div className="lg:col-span-2 bg-white rounded-xl border border-[var(--border-hairline)] shadow-2xs overflow-hidden">
                   <div className="p-4 sm:p-5 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)] flex items-center justify-between">
                     <div>
-                      <h3 className="font-display font-bold text-[var(--ink-primary)]">Agenda de Hoje (12/12/2026)</h3>
+                      <h3 className="font-display font-bold text-[var(--ink-primary)]">
+                        Agenda de Hoje ({formatDateBR(todayIso)})
+                      </h3>
                       <p className="text-xs text-[var(--ink-secondary)]">
                         Clique no status para avançar o fluxo de atendimento na recepção
                       </p>
@@ -2539,7 +2722,7 @@ export default function App() {
 
                   <div className="divide-y divide-[var(--border-row)]">
                     {appointments
-                      .filter((a) => a.date === '2026-12-12')
+                      .filter((a) => a.date === todayIso)
                       .sort((a, b) => a.time.localeCompare(b.time))
                       .map((apt) => {
                         const dentist = dentists.find((d) => d.id === apt.dentistId);
@@ -2656,7 +2839,7 @@ export default function App() {
           )}
 
           {/* ================================================================
-              MÓDULO 2: AGENDA INTELIGENTE & GOOGLE AGENDA (14-20 DEZ)
+              MÓDULO 2: AGENDA INTELIGENTE & GOOGLE AGENDA (SINCRONISMO AUTOMÁTICO)
           ================================================================ */}
           {activeTab === 'agenda' && (
             <div className="space-y-6">
@@ -2664,7 +2847,7 @@ export default function App() {
                 <div>
                   <h2 className="text-xl sm:text-2xl font-display font-bold text-[var(--ink-primary)]">Agenda Inteligente</h2>
                   <p className="text-xs sm:text-sm text-[var(--ink-secondary)]">
-                    Controle de horários por profissional, sincronização com Google Agenda (14 a 20/12) e confirmação via WhatsApp.
+                    Controle de horários por profissional, sincronização automática completa com Google Agenda e confirmação via WhatsApp.
                   </p>
                 </div>
 
@@ -2700,27 +2883,32 @@ export default function App() {
                 </div>
               </div>
 
-              {/* BARRA DE SINCRONIZAÇÃO GOOGLE AGENDA (SEMANA 14 A 20 DEZEMBRO 2026) */}
+              {/* BARRA DE SINCRONIZAÇÃO AUTOMÁTICA GOOGLE AGENDA (TODOS OS EVENTOS) */}
               <div className="bg-white p-4 rounded-xl border border-[var(--border-hairline)] shadow-2xs space-y-3">
                 <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                   <div className="space-y-0.5">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-xs font-bold uppercase tracking-wider text-[#722637]">
-                        Google Agenda · Semana 14 a 20 de Dezembro
+                        Google Agenda · Sincronização Automática (Todos os eventos)
                       </span>
                       {gcalUser && (
                         <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-semibold">
                           Conectado: {gcalUser.email}
                         </span>
                       )}
+                      {gcalToken && (
+                        <span className="px-2 py-0.5 rounded-full bg-[#f8eff0] text-[#722637] border border-[#e6cdd0] text-[11px] font-semibold">
+                          Auto-sync ativo {gcalSyncedCount > 0 ? `· ${gcalSyncedCount} evento(s)` : ''}
+                        </span>
+                      )}
                       {gcalLastSync && (
                         <span className="text-[11px] text-[var(--ink-muted)] font-mono-tabular">
-                          Última sincronização às {gcalLastSync}
+                          Atualizado às {gcalLastSync}
                         </span>
                       )}
                     </div>
                     <p className="text-xs text-[var(--ink-secondary)]">
-                      Importe os compromissos da semana de 14 a 20/12/2026 diretamente da sua conta Google Agenda sem duplicar registros.
+                      Ao conectar sua conta Google, todos os compromissos da sua agenda são importados e mantidos sincronizados automaticamente, sem restrição de período.
                     </p>
                   </div>
 
@@ -2738,18 +2926,18 @@ export default function App() {
                           <path fill="#FBBC05" d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14z" />
                           <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96z" />
                         </svg>
-                        <span>{gcalLoading ? 'Conectando...' : 'Conectar Google Agenda (14–20 Dez)'}</span>
+                        <span>{gcalLoading ? 'Conectando...' : 'Conectar Google Agenda'}</span>
                       </button>
                     ) : (
                       <>
                         <button
                           type="button"
                           disabled={gcalLoading}
-                          onClick={() => handleImportGoogleCalendarWeek()}
+                          onClick={() => handleSyncGoogleCalendar(gcalToken, { silent: false })}
                           className="inline-flex items-center gap-2 px-4 py-2 min-h-[40px] rounded-xl bg-[#722637] hover:bg-[#5a1d2b] text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
                         >
                           <RefreshCw className={`w-3.5 h-3.5 ${gcalLoading ? 'animate-spin' : ''}`} />
-                          {gcalLoading ? 'Importando...' : 'Sincronizar 14–20 Dez'}
+                          {gcalLoading ? 'Sincronizando...' : 'Atualizar Agora'}
                         </button>
                         <button
                           type="button"
@@ -2763,33 +2951,55 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* ATALHOS RÁPIDOS PARA OS DIAS DA SEMANA 14 A 20 DE DEZEMBRO */}
+                {/* NAVEGAÇÃO RÁPIDA DE DATAS & DIAS COM AGENDAMENTOS */}
                 <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-                  {[
-                    { iso: '2026-12-12', label: 'Hoje 12/12' },
-                    { iso: '2026-12-14', label: 'Seg 14/12' },
-                    { iso: '2026-12-15', label: 'Ter 15/12' },
-                    { iso: '2026-12-16', label: 'Qua 16/12' },
-                    { iso: '2026-12-17', label: 'Qui 17/12' },
-                    { iso: '2026-12-18', label: 'Sex 18/12' },
-                    { iso: '2026-12-19', label: 'Sáb 19/12' },
-                    { iso: '2026-12-20', label: 'Dom 20/12' }
-                  ].map((dItem) => {
-                    const countDay = appointments.filter((a) => a.date === dItem.iso).length;
-                    const activeDay = selectedDate === dItem.iso;
-                    return (
-                      <button
-                        key={dItem.iso}
-                        type="button"
-                        onClick={() => setSelectedDate(dItem.iso)}
-                        className={`shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] rounded-xl text-xs font-semibold border transition-all cursor-pointer font-mono-tabular ${
-                          activeDay
-                            ? 'bg-[#261c1a] text-white border-[#261c1a]'
-                            : 'bg-[var(--bg-subtle)] text-[var(--ink-secondary)] border-[var(--border-hairline)] hover:bg-[var(--bg-muted)]'
-                        }`}
-                      >
-                        <span>{dItem.label}</span>
-                        {countDay > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedDate((prev) => shiftIsoDate(prev, -1))}
+                    className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[36px] rounded-xl text-xs font-semibold border border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--ink-secondary)] hover:bg-[var(--bg-muted)] cursor-pointer"
+                    title="Dia anterior"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedDate(todayIso)}
+                    className={`shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] rounded-xl text-xs font-semibold border transition-all cursor-pointer font-mono-tabular ${
+                      selectedDate === todayIso
+                        ? 'bg-[#261c1a] text-white border-[#261c1a]'
+                        : 'bg-[var(--bg-subtle)] text-[var(--ink-secondary)] border-[var(--border-hairline)] hover:bg-[var(--bg-muted)]'
+                    }`}
+                  >
+                    Hoje ({formatDateBR(todayIso).slice(0, 5)})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedDate((prev) => shiftIsoDate(prev, 1))}
+                    className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[36px] rounded-xl text-xs font-semibold border border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--ink-secondary)] hover:bg-[var(--bg-muted)] cursor-pointer"
+                    title="Próximo dia"
+                  >
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+
+                  {Array.from(new Set(appointments.map((a) => a.date).filter(Boolean)))
+                    .sort()
+                    .filter((d) => d !== todayIso)
+                    .slice(0, 12)
+                    .map((iso) => {
+                      const countDay = appointments.filter((a) => a.date === iso).length;
+                      const activeDay = selectedDate === iso;
+                      return (
+                        <button
+                          key={iso}
+                          type="button"
+                          onClick={() => setSelectedDate(iso)}
+                          className={`shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] rounded-xl text-xs font-semibold border transition-all cursor-pointer font-mono-tabular ${
+                            activeDay
+                              ? 'bg-[#261c1a] text-white border-[#261c1a]'
+                              : 'bg-[var(--bg-subtle)] text-[var(--ink-secondary)] border-[var(--border-hairline)] hover:bg-[var(--bg-muted)]'
+                          }`}
+                        >
+                          <span>{formatDateBR(iso).slice(0, 5)}</span>
                           <span
                             className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
                               activeDay ? 'bg-[#722637] text-white' : 'bg-[#e6cdd0] text-[#722637]'
@@ -2797,10 +3007,9 @@ export default function App() {
                           >
                             {countDay}
                           </span>
-                        )}
-                      </button>
-                    );
-                  })}
+                        </button>
+                      );
+                    })}
                 </div>
               </div>
 
@@ -3072,7 +3281,18 @@ export default function App() {
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-2 shrink-0">
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPreselectedDocPatientId(selectedPatient.id);
+                            setActiveTab('operations');
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] rounded-xl border border-[#e6cdd0] bg-[#f8eff0] hover:bg-[#efdde0] text-[#722637] text-xs font-semibold transition-colors cursor-pointer"
+                        >
+                          <FileText className="w-3.5 h-3.5" />
+                          Papel Timbrado / Receita
+                        </button>
                         <button
                           type="button"
                           onClick={() => {
@@ -4872,7 +5092,7 @@ export default function App() {
                                             : mod === 'commissions'
                                               ? 'Comissões'
                                               : mod === 'operations'
-                                                ? 'Operações'
+                                                ? 'Papel Timbrado'
                                                 : mod === 'lgpd'
                                                   ? 'LGPD & Privacidade'
                                                   : 'Usuários'}
@@ -4974,7 +5194,7 @@ export default function App() {
                             { id: 'prices', label: 'Tabela de Preços' },
                             { id: 'finance', label: 'Financeiro & Custos' },
                             { id: 'commissions', label: 'Comissões & Equipe' },
-                            { id: 'operations', label: 'Operações da Clínica' },
+                            { id: 'operations', label: 'Papel Timbrado & Docs' },
                             { id: 'users', label: 'Usuários & Acessos' },
                             { id: 'lgpd', label: 'LGPD & Privacidade' }
                           ].map((mod) => {
