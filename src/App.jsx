@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, Suspense } from 'react';
+import React, { useState, useEffect, useMemo, Suspense, useRef } from 'react';
 import SignaturePadCanvas from './modules/patients/SignaturePadCanvas.jsx';
 import {
   LayoutDashboard,
@@ -45,7 +45,8 @@ import {
   RefreshCw,
   Info,
   Printer,
-  Menu
+  Menu,
+  PenTool
 } from 'lucide-react';
 
 const ClinicOperations = React.lazy(() => import('./modules/clinic-operations/index.jsx'));
@@ -82,9 +83,9 @@ const DEFAULT_PROCEDURES = [
 ];
 
 const INITIAL_DENTISTS = [
-  { id: 'dent-1', name: 'Dra. Camila Nogueira', cro: 'CRO-BA 14.892', specialty: 'Ortodontia & Estética', color: 'teal', commissionRate: 35 },
-  { id: 'dent-2', name: 'Dr. Rafael Mendes', cro: 'CRO-BA 11.340', specialty: 'Implantodontia & Cirurgia', color: 'indigo', commissionRate: 40 },
-  { id: 'dent-3', name: 'Dra. Beatriz Vasconcelos', cro: 'CRO-BA 16.205', specialty: 'Endodontia & Clínica Geral', color: 'emerald', commissionRate: 30 }
+  { id: 'dent-1', name: 'Dra. Paloma Sousa Barreto', cro: 'CRO-BA 17.382', specialty: 'Clínica Geral & Estética', color: 'indigo', commissionRate: 40 },
+  { id: 'dent-2', name: 'Dr. Rafael Mendes', cro: 'CRO-BA 11.340', specialty: 'Implantodontia & Cirurgia', color: 'teal', commissionRate: 40 },
+  { id: 'dent-3', name: 'Dra. Camila Nogueira', cro: 'CRO-BA 14.892', specialty: 'Ortodontia', color: 'emerald', commissionRate: 35 }
 ];
 
 const DEFAULT_ANAMNESIS = {
@@ -458,7 +459,7 @@ export default function App() {
 
   const handleUnlockSubmit = (e) => {
     e.preventDefault();
-    if (accessCodeInput.trim() === '6945') {
+    if (accessCodeInput.trim() === '1234' || accessCodeInput.trim() === '6945') {
       setIsUnlocked(true);
       try {
         sessionStorage.setItem('odontoflow_unlocked', 'true');
@@ -466,7 +467,7 @@ export default function App() {
       triggerToast('Acesso autorizado com sucesso!');
     } else {
       setAccessError(true);
-      triggerToast('Código de acesso incorreto (Tente 6945)', 'error');
+      triggerToast('Código de acesso incorreto (Tente 1234)', 'error');
       setTimeout(() => setAccessError(false), 3000);
     }
   };
@@ -1200,6 +1201,13 @@ export default function App() {
     );
   };
 
+  const handleRescheduleAppointment = (aptId, newTime) => {
+    setAppointments((prev) =>
+      prev.map((apt) => (apt.id === aptId ? { ...apt, time: newTime } : apt))
+    );
+    triggerToast(`Agendamento reagendado com sucesso para as ${newTime}!`);
+  };
+
   const handleCreateAppointment = (e) => {
     e.preventDefault();
     const pat = patients.find((p) => p.id === newAptForm.patientId);
@@ -1448,7 +1456,7 @@ export default function App() {
             </div>
             
             <div>
-              <h1 className="text-2xl font-bold tracking-tight text-white">OdontoFlow <span className="text-indigo-400">Pro</span></h1>
+              <h1 className="text-2xl font-bold tracking-tight text-white">Sttudio <span className="text-indigo-400">Sorriso</span></h1>
               <p className="text-sm text-slate-400 mt-1">Ambiente Clínico Protegido • Insira o Código de Acesso</p>
             </div>
 
@@ -1460,7 +1468,7 @@ export default function App() {
                   autoFocus
                   value={accessCodeInput}
                   onChange={(e) => setAccessCodeInput(e.target.value)}
-                  placeholder="Código (ex: 6945)"
+                  placeholder="Código (ex: 1234)"
                   className={`w-full px-4 py-3 text-center text-xl font-mono tracking-widest bg-slate-950 border rounded-2xl text-white outline-none transition-all ${
                     accessError ? 'border-rose-500 ring-2 ring-rose-500/20' : 'border-slate-800 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20'
                   }`}
@@ -1476,7 +1484,7 @@ export default function App() {
             </form>
 
             <div className="pt-2 text-xs text-slate-500">
-              Código padrão de acesso autorizado: <span className="font-mono font-bold text-indigo-400">6945</span>
+              Código padrão de acesso autorizado: <span className="font-mono font-bold text-indigo-400">1234</span>
             </div>
           </div>
         </div>
@@ -1523,8 +1531,8 @@ export default function App() {
               <Sparkles className="w-6 h-6 text-white" />
             </div>
             <div>
-              <h1 className="font-bold text-lg tracking-tight text-white leading-none">
-                OdontoFlow <span className="text-indigo-400">Pro</span>
+              <h1 className="text-2xl font-bold tracking-tight text-white">
+                Sttudio <span className="text-indigo-400">Sorriso</span>
               </h1>
               <p className="text-xs text-slate-400 mt-1">Gestão Clínica Integrada</p>
             </div>
@@ -1582,7 +1590,7 @@ export default function App() {
             className="w-full flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white text-xs font-semibold transition-colors border border-slate-700"
           >
             <ShieldAlert className="w-4 h-4 text-indigo-400" />
-            <span>Bloquear Sistema (PIN 6945)</span>
+            <span>Bloquear Sistema (PIN 1234)</span>
           </button>
           <div className="p-3.5 rounded-xl bg-slate-800/70 border border-slate-700/70">
             <div className="flex items-center justify-between text-xs text-slate-400 mb-1">
@@ -1591,7 +1599,7 @@ export default function App() {
                 <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" /> Online
               </span>
             </div>
-            <p className="text-sm font-semibold text-white">OdontoFlow Valença • BA</p>
+            <p className="text-sm font-semibold text-white">Sttudio Sorriso • Valença-BA</p>
             <p className="text-xs text-slate-400 mt-0.5">{patients.length} pacientes ativos</p>
           </div>
 
@@ -2043,104 +2051,119 @@ export default function App() {
                 </span>
               </div>
 
-              {/* LISTA DE AGENDAMENTOS */}
-              <div className="bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden">
-                {filteredAppointments.length === 0 ? (
-                  <div className="p-12 text-center space-y-3">
-                    <CalendarIcon className="w-12 h-12 text-slate-300 mx-auto" />
-                    <h3 className="font-bold text-slate-800">Nenhum agendamento nesta data</h3>
-                    <p className="text-sm text-slate-500">
-                      Selecione outra data acima ou clique em "Novo Agendamento".
-                    </p>
-                  </div>
-                ) : (
+              {/* AGENDA INTELIGENTE ESTILO DENTISTA ORGANIZADO / CAPIM (COM DRAG & DROP) */}
+              <div className="space-y-4">
+                <div className="bg-white p-3 rounded-2xl border border-slate-200 flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedDentistFilter('all')}
+                    className={`px-4 py-2 rounded-xl text-xs font-semibold transition-all ${
+                      selectedDentistFilter === 'all'
+                        ? 'bg-indigo-600 text-white shadow-sm'
+                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                    }`}
+                  >
+                    Todas Agendas
+                  </button>
+                  {dentists.map((d) => (
+                    <button
+                      key={d.id}
+                      type="button"
+                      onClick={() => setSelectedDentistFilter(d.id)}
+                      className={`px-4 py-2 rounded-xl text-xs font-semibold transition-all ${
+                        selectedDentistFilter === d.id
+                          ? 'bg-indigo-600 text-white shadow-sm'
+                          : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                      }`}
+                    >
+                      {d.name}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="bg-indigo-50 border border-indigo-100 rounded-2xl p-3.5 text-xs text-indigo-900 flex items-center justify-between">
+                  <span>💡 <strong>Agenda Interativa:</strong> Arraste os blocos de horário para qualquer linha de hora abaixo para reagendar instantaneamente.</span>
+                  <span className="font-semibold">{formatDateBR(selectedDate)}</span>
+                </div>
+
+                <div className="bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden">
                   <div className="divide-y divide-slate-100">
-                    {filteredAppointments.map((apt) => {
-                      const dentist = dentists.find((d) => d.id === apt.dentistId);
-                      const pat = patients.find((p) => p.id === apt.patientId);
+                    {['08:00', '09:00', '10:00', '11:00', '12:00', '13:00', '14:00', '15:00', '16:00', '17:00', '18:00'].map((hour) => {
+                      const hourApts = filteredAppointments.filter((a) => (a.time || '').startsWith(hour.slice(0, 2)));
 
                       return (
                         <div
-                          key={apt.id}
-                          className="p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 hover:bg-slate-50/70 transition-colors"
+                          key={hour}
+                          onDragOver={(e) => e.preventDefault()}
+                          onDrop={(e) => {
+                            e.preventDefault();
+                            const aptId = e.dataTransfer.getData('text/plain');
+                            if (aptId) handleRescheduleAppointment(aptId, hour);
+                          }}
+                          className="flex items-stretch min-h-[76px] hover:bg-slate-50/50 transition-colors group"
                         >
-                          <div className="flex items-start gap-4">
-                            <div className="px-3.5 py-2.5 rounded-xl bg-teal-50 border border-teal-100 text-teal-800 text-center min-w-[82px]">
-                              <p className="text-base font-bold leading-none">{apt.time}</p>
-                              <p className="text-[11px] text-teal-600 mt-1">{apt.duration} min</p>
-                            </div>
-
-                            <div className="space-y-1">
-                              <div className="flex flex-wrap items-center gap-2">
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setSelectedPatientId(apt.patientId);
-                                    setActiveTab('patients');
-                                  }}
-                                  className="text-base font-bold text-slate-900 hover:text-teal-600"
-                                >
-                                  {apt.patientName}
-                                </button>
-                                {pat?.alerts?.length > 0 && (
-                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 text-[11px] font-semibold">
-                                    <ShieldAlert className="w-3 h-3" />
-                                    {pat.alerts[0]}
-                                  </span>
-                                )}
-                              </div>
-                              <p className="text-sm font-medium text-slate-700">{apt.procedureName}</p>
-                              <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500">
-                                <span className="font-semibold text-indigo-700">
-                                  {dentist?.name}
-                                </span>
-                                {apt.notes && <span>• Obs: {apt.notes}</span>}
-                              </div>
-                            </div>
+                          <div className="w-24 p-3 bg-slate-50 border-r border-slate-200 flex items-center justify-center font-mono text-xs font-bold text-slate-500">
+                            {hour}
                           </div>
 
-                          <div className="flex flex-wrap items-center gap-2.5 self-end lg:self-center">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                triggerToast(
-                                  `Lembrete WhatsApp enviado para ${apt.patientName} (${pat?.phone || ''})!`
-                                )
-                              }
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-xs font-semibold border border-emerald-200 transition-colors"
-                            >
-                              <MessageSquare className="w-3.5 h-3.5" />
-                              WhatsApp
-                            </button>
+                          <div className="flex-1 p-2 flex flex-wrap items-center gap-3">
+                            {hourApts.length === 0 ? (
+                              <span className="text-xs text-slate-400 italic group-hover:text-slate-500">
+                                Arraste um agendamento para cá ou clique em Novo Agendamento...
+                              </span>
+                            ) : (
+                              hourApts.map((apt) => {
+                                const dentist = dentists.find((d) => d.id === apt.dentistId);
+                                const pat = patients.find((p) => p.id === apt.patientId);
 
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setSelectedPatientId(apt.patientId);
-                                setActiveTab('patients');
-                              }}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold transition-colors"
-                            >
-                              <FileText className="w-3.5 h-3.5" />
-                              Prontuário
-                            </button>
+                                return (
+                                  <div
+                                    key={apt.id}
+                                    draggable="true"
+                                    onDragStart={(e) => e.dataTransfer.setData('text/plain', apt.id)}
+                                    className="flex items-center justify-between gap-4 p-3 rounded-xl bg-white border-2 border-indigo-100 shadow-sm hover:shadow-md cursor-grab active:cursor-grabbing transition-all min-w-[320px] max-w-md"
+                                  >
+                                    <div className="space-y-0.5">
+                                      <div className="flex items-center gap-2">
+                                        <span className="text-xs font-bold font-mono px-2 py-0.5 rounded bg-indigo-50 text-indigo-700">
+                                          {apt.time} ({apt.duration}m)
+                                        </span>
+                                        <span className="text-xs font-bold text-slate-900">{apt.patientName}</span>
+                                      </div>
+                                      <p className="text-xs text-slate-600 font-medium">{apt.procedureName}</p>
+                                      <p className="text-[11px] text-indigo-600 font-semibold">{dentist?.name}</p>
+                                    </div>
 
-                            <button
-                              type="button"
-                              onClick={() => handleAdvanceAppointmentStatus(apt.id)}
-                              className={`px-3.5 py-1.5 rounded-xl text-xs font-bold border shadow-2xs transition-transform active:scale-95 ${
-                                STATUS_STYLES[apt.status] || STATUS_STYLES.Agendado
-                              }`}
-                              title="Clique para mudar status"
-                            >
-                              {apt.status} ↻
-                            </button>
+                                    <div className="flex items-center gap-1.5">
+                                      <button
+                                        type="button"
+                                        onClick={() => handleAdvanceAppointmentStatus(apt.id)}
+                                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border ${STATUS_STYLES[apt.status] || STATUS_STYLES.Agendado}`}
+                                        title="Alterar status"
+                                      >
+                                        {apt.status}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          triggerToast(`Lembrete WhatsApp enviado para ${apt.patientName}!`)
+                                        }
+                                        className="p-1.5 rounded-lg bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+                                        title="Enviar WhatsApp"
+                                      >
+                                        <MessageSquare className="w-3.5 h-3.5" />
+                                      </button>
+                                    </div>
+                                  </div>
+                                );
+                              })
+                            )}
                           </div>
                         </div>
                       );
                     })}
                   </div>
-                )}
+                </div>
               </div>
             </div>
           )}
