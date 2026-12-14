@@ -774,6 +774,7 @@ export default function App() {
   const [gcalLastSync, setGcalLastSync] = useState(null);
   const [gcalSyncedCount, setGcalSyncedCount] = useState(0);
   const [gcalError, setGcalError] = useState(null);
+  const [gcalPopupBlocked, setGcalPopupBlocked] = useState(false);
   const [gcalShowList, setGcalShowList] = useState(false);
   const gcalSyncingRef = useRef(false);
   const gcalTokenRef = useRef(null);
@@ -1320,8 +1321,11 @@ export default function App() {
   const handleConnectGoogleCalendar = async () => {
     setGcalLoading(true);
     setGcalError(null);
+    setGcalPopupBlocked(false);
     try {
-      const { user, accessToken } = await signInGoogleCalendar();
+      const authResult = await signInGoogleCalendar();
+      if (authResult?.redirected) return;
+      const { user, accessToken } = authResult;
       gcalTokenRef.current = accessToken;
       setGcalUser(user);
       setGcalToken(accessToken);
@@ -1329,6 +1333,7 @@ export default function App() {
       await handleSyncGoogleCalendar(accessToken, { silent: false });
     } catch (err) {
       const msg = err?.message || 'Não foi possível conectar ao Google Agenda.';
+      setGcalPopupBlocked(Boolean(err?.isPopupBlocked || /popup-blocked/i.test(msg)));
       setGcalError(msg);
       triggerToast(msg, 'error');
     } finally {
@@ -1346,6 +1351,7 @@ export default function App() {
     setGcalSyncedCount(0);
     setGcalLastSync(null);
     setGcalError(null);
+    setGcalPopupBlocked(false);
     setGcalShowList(false);
     triggerToast('Conta Google desconectada da agenda.', 'info');
   };
@@ -3034,19 +3040,32 @@ export default function App() {
                 </div>
 
                 {gcalError && (
-                  <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-rose-800">
+                  <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs text-rose-800">
                     <div className="flex items-start gap-2">
                       <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
                       <span>{gcalError}</span>
                     </div>
-                    <button
-                      type="button"
-                      disabled={gcalLoading}
-                      onClick={handleConnectGoogleCalendar}
-                      className="shrink-0 px-3 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-800 text-white font-semibold cursor-pointer disabled:opacity-60"
-                    >
-                      Reconectar Google
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      {gcalPopupBlocked && typeof window !== 'undefined' && (
+                        <a
+                          href={window.location.href}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-rose-100 text-rose-800 border border-rose-300 font-semibold"
+                        >
+                          Abrir em Nova Aba
+                          <ArrowUpRight className="w-3.5 h-3.5" />
+                        </a>
+                      )}
+                      <button
+                        type="button"
+                        disabled={gcalLoading}
+                        onClick={handleConnectGoogleCalendar}
+                        className="px-3 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-800 text-white font-semibold cursor-pointer disabled:opacity-60"
+                      >
+                        Tentar Novamente
+                      </button>
+                    </div>
                   </div>
                 )}
 

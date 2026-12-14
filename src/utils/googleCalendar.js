@@ -1,5 +1,12 @@
 import { initializeApp, getApps } from 'firebase/app';
-import { getAuth, signInWithPopup, GoogleAuthProvider, onAuthStateChanged } from 'firebase/auth';
+import {
+  getAuth,
+  signInWithPopup,
+  signInWithRedirect,
+  getRedirectResult,
+  GoogleAuthProvider,
+  onAuthStateChanged
+} from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 export const CALENDAR_SCOPES = [
@@ -8,6 +15,11 @@ export const CALENDAR_SCOPES = [
 
 const app = getApps().length ? getApps()[0] : initializeApp(firebaseConfig);
 const auth = getAuth(app);
+
+// Pre-aquece o Firebase Auth para manter ativação síncrona do gesto do usuário no signInWithPopup
+if (typeof auth.authStateReady === 'function') {
+  auth.authStateReady().catch(() => {});
+}
 
 const provider = new GoogleAuthProvider();
 CALENDAR_SCOPES.forEach((scope) => provider.addScope(scope));
@@ -20,10 +32,28 @@ let isSigningIn = false;
 let cachedAccessToken = null;
 
 export const initGoogleCalendarAuth = (onAuthSuccess, onAuthFailure) => {
+  let checkingRedirect = true;
+
+  getRedirectResult(auth)
+    .then((result) => {
+      if (result?.user) {
+        const credential = GoogleAuthProvider.credentialFromResult(result);
+        const accessToken = credential?.accessToken || result?._tokenResponse?.oauthAccessToken || null;
+        if (accessToken) {
+          cachedAccessToken = accessToken;
+          if (onAuthSuccess) onAuthSuccess(result.user, cachedAccessToken);
+        }
+      }
+    })
+    .catch(() => {})
+    .finally(() => {
+      checkingRedirect = false;
+    });
+
   return onAuthStateChanged(auth, (user) => {
     if (user && cachedAccessToken) {
       if (onAuthSuccess) onAuthSuccess(user, cachedAccessToken);
-    } else if (!isSigningIn) {
+    } else if (!isSigningIn && !checkingRedirect) {
       if (!user) cachedAccessToken = null;
       if (onAuthFailure) onAuthFailure();
     }
@@ -44,13 +74,30 @@ export const signInGoogleCalendar = async () => {
     cachedAccessToken = accessToken;
     return { user: result.user, accessToken: cachedAccessToken };
   } catch (err) {
-    if (err?.code === 'auth/popup-blocked') {
-      throw new Error('O navegador bloqueou o pop-up do Google. Permita pop-ups para este site e tente novamente.');
+    const code = err?.code || '';
+    const msg = err?.message || '';
+
+    if (code === 'auth/popup-blocked' || /popup-blocked/i.test(msg)) {
+      const inIframe = typeof window !== 'undefined' && window.self !== window.top;
+      if (!inIframe) {
+        // Em aba normal (fora de iframe), redireciona sem precisar de pop-up
+        await signInWithRedirect(auth, provider);
+        return { redirected: true, user: null, accessToken: null };
+      }
+      const friendly = new Error(
+        'O navegador bloqueou o pop-up do Google nesta janela. Libere pop-ups na barra de endereço ou abra o sistema em uma nova aba.'
+      );
+      friendly.isPopupBlocked = true;
+      throw friendly;
     }
-    if (err?.code === 'auth/popup-closed-by-user' || err?.code === 'auth/cancelled-popup-request') {
+    if (
+      code === 'auth/popup-closed-by-user' ||
+      code === 'auth/cancelled-popup-request' ||
+      /popup-closed-by-user|cancelled-popup-request/i.test(msg)
+    ) {
       throw new Error('Login com o Google cancelado antes da conclusão.');
     }
-    if (err?.code === 'auth/unauthorized-domain') {
+    if (code === 'auth/unauthorized-domain' || /unauthorized-domain/i.test(msg)) {
       throw new Error('Domínio atual não autorizado no Firebase Auth para login Google.');
     }
     throw err;
