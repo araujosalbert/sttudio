@@ -82,7 +82,7 @@ import {
   fsUpdateDentist,
   fsDeleteDentist,
   fsCreateUser,
-  fsUpdateUser,
+  fsSaveUser,
   fsDeleteUser,
   fsCreateProcedure,
   fsUpdateProcedure,
@@ -125,6 +125,68 @@ const DEFAULT_FIXED_COSTS = [
   { id: 'fc-staff', name: 'Funcionários / Recepção & ASB', category: 'Funcionários', amount: 2000.0 },
   { id: 'fc-prolabore', name: 'Pró-labore Diretoria', category: 'Pró-labore', amount: 6000.0 }
 ];
+
+const ALL_MODULE_IDS = [
+  'dashboard',
+  'agenda',
+  'patients',
+  'prices',
+  'finance',
+  'commissions',
+  'operations',
+  'users',
+  'lgpd'
+];
+
+const DEFAULT_USERS_LIST = [
+  {
+    id: 'usr-admin',
+    name: 'Administrador',
+    email: '',
+    code: '6945',
+    role: 'Administrador Geral',
+    modules: ALL_MODULE_IDS
+  },
+  {
+    id: 'usr-1',
+    name: CLINIC_INFO.dentistName,
+    email: CLINIC_INFO.email,
+    code: '5665',
+    role: 'Administrador',
+    modules: ALL_MODULE_IDS
+  },
+  {
+    id: 'usr-2',
+    name: 'Dr. Rodrigo',
+    email: 'rodrigo@sttudiosorriso.com',
+    code: '',
+    role: 'Dentista / Médico',
+    modules: ['dashboard', 'agenda', 'patients', 'prices']
+  },
+  {
+    id: 'usr-3',
+    name: 'Recepção',
+    email: 'recepcao@sttudiosorriso.com',
+    code: '',
+    role: 'Recepcionista',
+    modules: ['dashboard', 'agenda', 'patients']
+  }
+];
+
+const ensureBuiltInUsers = (list) => {
+  const source = Array.isArray(list) ? list : [];
+  const normalized = source.map((u) => {
+    if (u.id === 'usr-1' && (u.code === undefined || u.code === null)) {
+      return { ...u, code: '5665' };
+    }
+    return u;
+  });
+  const hasAdmin = normalized.some((u) => u.id === 'usr-admin');
+  if (!hasAdmin) {
+    return [DEFAULT_USERS_LIST[0], ...normalized];
+  }
+  return normalized;
+};
 
 const DEFAULT_PROCEDURES = [
   { id: 'proc-1', code: '01.01', name: 'Consulta Inicial & Avaliação Clínica', specialty: 'Clínica Geral', duration: 40, price: 150.0 },
@@ -627,6 +689,7 @@ export default function App() {
         setAuthenticatedUser((prev) => {
           if (prev) return prev;
           const cloudUser = {
+            id: isOwner ? 'usr-1' : undefined,
             name: isOwner
               ? CLINIC_INFO.dentistName
               : user.displayName || user.email || 'Profissional',
@@ -669,6 +732,7 @@ export default function App() {
       if (user) {
         const isOwner = user.email?.trim().toLowerCase() === CLINIC_OWNER_EMAIL;
         const cloudUser = {
+          id: isOwner ? 'usr-1' : undefined,
           name: isOwner
             ? CLINIC_INFO.dentistName
             : user.displayName || user.email || 'Profissional',
@@ -711,12 +775,43 @@ export default function App() {
   const handlePinLogin = (e) => {
     e.preventDefault();
     const clean = pinInput.trim();
-    if (clean === '6945') {
+    if (!clean) {
+      setPinError('Digite sua senha ou código de acesso.');
+      return;
+    }
+
+    const matchedUser = users.find((u) => u.code && u.code.trim() === clean);
+    if (matchedUser) {
       const user = {
+        id: matchedUser.id,
+        name: matchedUser.name,
+        role: matchedUser.role,
+        code: clean,
+        modules:
+          Array.isArray(matchedUser.modules) && matchedUser.modules.length > 0
+            ? matchedUser.modules
+            : ['dashboard', 'agenda', 'patients']
+      };
+      setAuthenticatedUser(user);
+      try {
+        sessionStorage.setItem('sttudio_authenticated_user', JSON.stringify(user));
+      } catch (err) {}
+      triggerToast(`Acesso autorizado: ${matchedUser.name}`, 'success');
+      setPinInput('');
+      setPinError('');
+      return;
+    }
+
+    const adminRecord = users.find((u) => u.id === 'usr-admin');
+    const principalRecord = users.find((u) => u.id === 'usr-1');
+
+    if (clean === '6945' && !(adminRecord?.code && adminRecord.code.trim())) {
+      const user = {
+        id: 'usr-admin',
         name: 'Administrador',
         role: 'Administrador Geral',
         code: '6945',
-        modules: ['dashboard', 'agenda', 'patients', 'prices', 'finance', 'commissions', 'users', 'lgpd', 'operations']
+        modules: ALL_MODULE_IDS
       };
       setAuthenticatedUser(user);
       try {
@@ -725,12 +820,13 @@ export default function App() {
       triggerToast('Acesso autorizado: Administrador', 'success');
       setPinInput('');
       setPinError('');
-    } else if (clean === '5665') {
+    } else if (clean === '5665' && !(principalRecord?.code && principalRecord.code.trim())) {
       const user = {
+        id: 'usr-1',
         name: CLINIC_INFO.dentistName,
         role: `Cirurgiã-Dentista • ${CLINIC_INFO.dentistCro} (Principal)`,
         code: '5665',
-        modules: ['dashboard', 'agenda', 'patients', 'prices', 'finance', 'commissions', 'users', 'lgpd', 'operations']
+        modules: ALL_MODULE_IDS
       };
       setAuthenticatedUser(user);
       try {
@@ -740,26 +836,8 @@ export default function App() {
       setPinInput('');
       setPinError('');
     } else {
-      // Verificar se coincide com algum usuário cadastrado com código
-      const customUser = users.find((u) => u.code && u.code.trim() === clean);
-      if (customUser) {
-        const user = {
-          name: customUser.name,
-          role: customUser.role,
-          code: clean,
-          modules: customUser.modules || ['dashboard', 'agenda', 'patients']
-        };
-        setAuthenticatedUser(user);
-        try {
-          sessionStorage.setItem('sttudio_authenticated_user', JSON.stringify(user));
-        } catch (err) {}
-        triggerToast(`Acesso autorizado: ${customUser.name}`, 'success');
-        setPinInput('');
-        setPinError('');
-      } else {
-        setPinError('Código de acesso não reconhecido. Verifique e tente novamente.');
-        triggerToast('Código de acesso incorreto.', 'error');
-      }
+      setPinError('Senha ou código de acesso não reconhecido. Verifique e tente novamente.');
+      triggerToast('Senha ou código de acesso incorreto.', 'error');
     }
   };
 
@@ -786,6 +864,7 @@ export default function App() {
         const parsed = JSON.parse(saved);
         return {
           ...parsed,
+          users: ensureBuiltInUsers(parsed.users || DEFAULT_USERS_LIST),
           appointments: Array.isArray(parsed.appointments)
             ? parsed.appointments.filter((a) => !a?.googleEventId)
             : []
@@ -802,11 +881,7 @@ export default function App() {
       dentists: INITIAL_DENTISTS,
       fixedCosts: DEFAULT_FIXED_COSTS,
       paidCommissions: {},
-      users: [
-        { id: 'usr-1', name: CLINIC_INFO.dentistName, email: CLINIC_INFO.email, role: 'Administrador', modules: ['dashboard', 'agenda', 'patients', 'prices', 'finance', 'commissions', 'operations', 'users', 'lgpd'] },
-        { id: 'usr-2', name: 'Dr. Rodrigo', email: 'rodrigo@sttudiosorriso.com', role: 'Dentista / Médico', modules: ['dashboard', 'agenda', 'patients', 'prices'] },
-        { id: 'usr-3', name: 'Recepção', email: 'recepcao@sttudiosorriso.com', role: 'Recepcionista', modules: ['dashboard', 'agenda', 'patients'] }
-      ]
+      users: DEFAULT_USERS_LIST
     };
   };
 
@@ -854,19 +929,26 @@ export default function App() {
   const [dentists, setDentists] = useState(initial.dentists || INITIAL_DENTISTS);
   const [fixedCosts, setFixedCosts] = useState(initial.fixedCosts || DEFAULT_FIXED_COSTS);
   const [paidCommissions, setPaidCommissions] = useState(initial.paidCommissions || {});
-  const [users, setUsers] = useState(initial.users || [
-    { id: 'usr-1', name: CLINIC_INFO.dentistName, email: CLINIC_INFO.email, role: 'Administrador', modules: ['dashboard', 'agenda', 'patients', 'prices', 'finance', 'commissions', 'operations', 'users', 'lgpd'] },
-    { id: 'usr-2', name: 'Dr. Rodrigo', email: 'rodrigo@sttudiosorriso.com', role: 'Dentista / Médico', modules: ['dashboard', 'agenda', 'patients', 'prices'] },
-    { id: 'usr-3', name: 'Recepção', email: 'recepcao@sttudiosorriso.com', role: 'Recepcionista', modules: ['dashboard', 'agenda', 'patients'] }
-  ]);
+  const [users, setUsers] = useState(() => ensureBuiltInUsers(initial.users || DEFAULT_USERS_LIST));
   const [showNewUserModal, setShowNewUserModal] = useState(false);
   const [editingUserId, setEditingUserId] = useState(null);
+  const [showUserModalCode, setShowUserModalCode] = useState(false);
+  const [userModalError, setUserModalError] = useState('');
   const [newUserForm, setNewUserForm] = useState({
     name: '',
     code: '',
     role: 'Dentista / Médico',
     modules: ['dashboard', 'agenda', 'patients']
   });
+  const [showPasswordModal, setShowPasswordModal] = useState(false);
+  const [passwordForm, setPasswordForm] = useState({
+    userId: '',
+    newCode: '',
+    confirmCode: ''
+  });
+  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [passwordModalError, setPasswordModalError] = useState('');
   const [lgpdSubTab, setLgpdSubTab] = useState('policy');
   const [showVersionModal, setShowVersionModal] = useState(false);
   const [systemLgpdAcceptance, setSystemLgpdAcceptance] = useState(() => {
@@ -921,7 +1003,7 @@ export default function App() {
           setDentists(hydrated.dentists);
         }
         if (Array.isArray(hydrated.users) && hydrated.users.length > 0) {
-          setUsers(hydrated.users);
+          setUsers(ensureBuiltInUsers(hydrated.users));
         }
         if (Array.isArray(hydrated.procedures) && hydrated.procedures.length > 0) {
           setProcedures(hydrated.procedures);
@@ -964,33 +1046,93 @@ export default function App() {
 
   const handleCreateUser = (e) => {
     e.preventDefault();
-    if (!newUserForm.name.trim()) {
+    const cleanName = (newUserForm.name || '').trim();
+    if (!cleanName) {
+      setUserModalError('Preencha o nome completo do usuário.');
       triggerToast('Preencha o nome do usuário.', 'error');
       return;
     }
+    if (!Array.isArray(newUserForm.modules) || newUserForm.modules.length === 0) {
+      setUserModalError('Selecione pelo menos um módulo de acesso.');
+      triggerToast('Selecione pelo menos um módulo.', 'error');
+      return;
+    }
+
     const cleanCode = (newUserForm.code || '').trim();
+    if (!editingUserId && !cleanCode) {
+      setUserModalError('Defina uma senha ou código de acesso (mínimo de 4 caracteres).');
+      triggerToast('Defina uma senha para o novo usuário.', 'error');
+      return;
+    }
+    if (cleanCode && cleanCode.length < 4) {
+      setUserModalError('A senha/código deve ter pelo menos 4 caracteres.');
+      triggerToast('Senha muito curta (mínimo 4 caracteres).', 'error');
+      return;
+    }
+    if (cleanCode && cleanCode.length > 32) {
+      setUserModalError('A senha/código deve ter no máximo 32 caracteres.');
+      triggerToast('Senha muito longa (máximo 32 caracteres).', 'error');
+      return;
+    }
+
+    const existingUser = editingUserId ? users.find((u) => u.id === editingUserId) : null;
+    const effectiveCode = editingUserId ? cleanCode || existingUser?.code || '' : cleanCode;
+
+    if (effectiveCode) {
+      const duplicate = users.find(
+        (u) => u.id !== editingUserId && (u.code || '').trim() === effectiveCode
+      );
+      if (duplicate) {
+        setUserModalError(`Esta senha/código já está em uso por ${duplicate.name}. Escolha outro.`);
+        triggerToast('Esta senha/código já pertence a outro usuário.', 'error');
+        return;
+      }
+    }
+
+    setUserModalError('');
+
     if (editingUserId) {
-      const existingUser = users.find((u) => u.id === editingUserId);
       const updatedUser = {
-        name: newUserForm.name.trim(),
-        code: cleanCode || existingUser?.code || '',
+        ...existingUser,
+        id: editingUserId,
+        name: cleanName,
+        code: effectiveCode,
         role: newUserForm.role,
         modules: newUserForm.modules
       };
       setUsers((prev) =>
         prev.map((u) => (u.id === editingUserId ? { ...u, ...updatedUser } : u))
       );
+      if (
+        authenticatedUser &&
+        (authenticatedUser.id === editingUserId ||
+          (!authenticatedUser.id && authenticatedUser.name === existingUser?.name))
+      ) {
+        const nextSessionUser = {
+          ...authenticatedUser,
+          id: editingUserId,
+          name: cleanName,
+          role: newUserForm.role,
+          code: effectiveCode || authenticatedUser.code,
+          modules: newUserForm.modules
+        };
+        setAuthenticatedUser(nextSessionUser);
+        try {
+          sessionStorage.setItem('sttudio_authenticated_user', JSON.stringify(nextSessionUser));
+        } catch {}
+      }
       if (cloudContext) {
-        runCloudTask(fsUpdateUser(cloudContext.clinicId, editingUserId, updatedUser));
+        runCloudTask(fsSaveUser(cloudContext.clinicId, cloudContext.uid, updatedUser));
       }
       setEditingUserId(null);
       setShowNewUserModal(false);
+      setShowUserModalCode(false);
       setNewUserForm({ name: '', code: '', role: 'Dentista / Médico', modules: ['dashboard', 'agenda', 'patients'] });
-      triggerToast('Permissões e dados do usuário atualizados com sucesso!');
+      triggerToast('Usuário, senha e permissões atualizados com sucesso!');
     } else {
       const created = {
         id: `usr-${Date.now()}`,
-        name: newUserForm.name.trim(),
+        name: cleanName,
         code: cleanCode,
         role: newUserForm.role,
         modules: newUserForm.modules
@@ -1000,12 +1142,93 @@ export default function App() {
         runCloudTask(fsCreateUser(cloudContext.clinicId, cloudContext.uid, created));
       }
       setShowNewUserModal(false);
+      setShowUserModalCode(false);
       setNewUserForm({ name: '', code: '', role: 'Dentista / Médico', modules: ['dashboard', 'agenda', 'patients'] });
-      triggerToast(`Usuário ${created.name} cadastrado com sucesso!`);
+      triggerToast(`Usuário ${created.name} liberado para acesso!`);
     }
   };
 
+  const openPasswordModal = (targetUserId = '') => {
+    const matchedCurrent =
+      users.find((u) => u.id === targetUserId) ||
+      users.find((u) => authenticatedUser?.id && u.id === authenticatedUser.id) ||
+      users.find((u) => authenticatedUser?.name && u.name === authenticatedUser.name) ||
+      users[0];
+    setPasswordForm({
+      userId: matchedCurrent?.id || '',
+      newCode: '',
+      confirmCode: ''
+    });
+    setShowNewPassword(false);
+    setShowConfirmPassword(false);
+    setPasswordModalError('');
+    setShowPasswordModal(true);
+  };
+
+  const handleChangePassword = (e) => {
+    e.preventDefault();
+    const targetUser = users.find((u) => u.id === passwordForm.userId);
+    if (!targetUser) {
+      setPasswordModalError('Selecione o usuário que terá a senha alterada.');
+      return;
+    }
+    const nextCode = (passwordForm.newCode || '').trim();
+    const confirmCode = (passwordForm.confirmCode || '').trim();
+    if (nextCode.length < 4 || nextCode.length > 32) {
+      setPasswordModalError('A nova senha deve ter entre 4 e 32 caracteres.');
+      return;
+    }
+    if (nextCode !== confirmCode) {
+      setPasswordModalError('A confirmação da senha não confere.');
+      return;
+    }
+    const duplicate = users.find(
+      (u) => u.id !== targetUser.id && (u.code || '').trim() === nextCode
+    );
+    if (duplicate) {
+      setPasswordModalError(`Esta senha já está sendo usada por ${duplicate.name}. Escolha outra.`);
+      return;
+    }
+
+    const updatedUser = { ...targetUser, code: nextCode };
+    setUsers((prev) => prev.map((u) => (u.id === targetUser.id ? updatedUser : u)));
+
+    if (
+      authenticatedUser &&
+      (authenticatedUser.id === targetUser.id ||
+        (!authenticatedUser.id && authenticatedUser.name === targetUser.name))
+    ) {
+      const nextSessionUser = { ...authenticatedUser, id: targetUser.id, code: nextCode };
+      setAuthenticatedUser(nextSessionUser);
+      try {
+        sessionStorage.setItem('sttudio_authenticated_user', JSON.stringify(nextSessionUser));
+      } catch {}
+    }
+
+    if (cloudContext) {
+      runCloudTask(fsSaveUser(cloudContext.clinicId, cloudContext.uid, updatedUser));
+    }
+
+    setShowPasswordModal(false);
+    setPasswordForm({ userId: '', newCode: '', confirmCode: '' });
+    setPasswordModalError('');
+    triggerToast(`Senha de acesso de ${targetUser.name} alterada com sucesso!`, 'success');
+  };
+
   const handleDeleteUser = (userId) => {
+    const target = users.find((u) => u.id === userId);
+    if (userId === 'usr-admin') {
+      triggerToast('O acesso principal Administrador não pode ser removido.', 'error');
+      return;
+    }
+    if (
+      authenticatedUser &&
+      (authenticatedUser.id === userId ||
+        (!authenticatedUser.id && target && authenticatedUser.name === target.name))
+    ) {
+      triggerToast('Não é possível remover o usuário que está conectado agora.', 'error');
+      return;
+    }
     setUsers((prev) => prev.filter((u) => u.id !== userId));
     if (cloudContext) {
       runCloudTask(fsDeleteUser(cloudContext.clinicId, userId));
@@ -2507,7 +2730,7 @@ export default function App() {
             <div className="my-5 flex items-center gap-3">
               <div className="h-px flex-1 bg-[var(--border-row)]" />
               <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
-                ou código pessoal
+                ou senha / código pessoal
               </span>
               <div className="h-px flex-1 bg-[var(--border-row)]" />
             </div>
@@ -2515,7 +2738,7 @@ export default function App() {
             <form onSubmit={handlePinLogin} className="space-y-4">
               <div>
                 <label className="block text-xs sm:text-[13px] font-semibold text-[var(--ink-primary)] mb-1.5">
-                  Código pessoal
+                  Senha ou código pessoal
                 </label>
                 <div className="relative flex items-center">
                   <span className="absolute left-3.5 text-[var(--ink-muted)] pointer-events-none">
@@ -2523,15 +2746,15 @@ export default function App() {
                   </span>
                   <input
                     type={showPin ? 'text' : 'password'}
-                    maxLength={10}
+                    maxLength={32}
                     autoFocus
                     value={pinInput}
                     onChange={(e) => {
                       setPinInput(e.target.value);
                       setPinError('');
                     }}
-                    placeholder="• • • •"
-                    className={`w-full pl-10 pr-11 py-3 min-h-[46px] rounded-xl border text-[var(--ink-primary)] font-mono-tabular text-sm font-medium tracking-widest placeholder:text-[var(--ink-muted)] outline-none transition-all ${
+                    placeholder="Digite sua senha de acesso"
+                    className={`w-full pl-10 pr-11 py-3 min-h-[46px] rounded-xl border text-[var(--ink-primary)] font-mono-tabular text-sm font-medium tracking-widest placeholder:text-[var(--ink-muted)] placeholder:tracking-normal outline-none transition-all ${
                       pinError
                         ? 'border-rose-400 bg-rose-50/20 focus:border-rose-500'
                         : 'border-[var(--border-control)] focus:border-[var(--accent-wine)] focus:ring-2 focus:ring-[#722637]/15'
@@ -2541,7 +2764,7 @@ export default function App() {
                     type="button"
                     onClick={() => setShowPin(!showPin)}
                     className="absolute right-2 p-2 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] transition-colors cursor-pointer"
-                    title={showPin ? 'Ocultar código' : 'Visualizar código digitado'}
+                    title={showPin ? 'Ocultar senha' : 'Visualizar senha digitada'}
                   >
                     {showPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
@@ -5340,102 +5563,156 @@ export default function App() {
                     Gerenciamento de Usuários e Permissões
                   </h2>
                   <p className="text-xs sm:text-sm text-[var(--ink-secondary)]">
-                    Cadastre novos colaboradores e defina quais módulos cada perfil pode acessar.
+                    Cadastre colaboradores com senha de acesso, defina permissões e altere senhas quando precisar.
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEditingUserId(null);
-                    setNewUserForm({ name: '', code: '', role: 'Dentista / Médico', modules: ['dashboard', 'agenda', 'patients'] });
-                    setShowNewUserModal(true);
-                  }}
-                  className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[42px] rounded-xl bg-[#722637] hover:bg-[#5a1d2b] text-white text-sm font-semibold shadow-sm self-start cursor-pointer transition-colors"
-                >
-                  <UserPlus className="w-4 h-4" />
-                  Novo Usuário
-                </button>
+                <div className="flex flex-wrap items-center gap-2.5 self-start">
+                  <button
+                    type="button"
+                    onClick={() => openPasswordModal()}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[42px] rounded-xl bg-white border border-[var(--border-control)] hover:border-[#722637] text-[var(--ink-primary)] hover:text-[#722637] text-sm font-semibold shadow-2xs cursor-pointer transition-colors"
+                  >
+                    <Key className="w-4 h-4" />
+                    Trocar Senha
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingUserId(null);
+                      setUserModalError('');
+                      setShowUserModalCode(false);
+                      setNewUserForm({ name: '', code: '', role: 'Dentista / Médico', modules: ['dashboard', 'agenda', 'patients'] });
+                      setShowNewUserModal(true);
+                    }}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[42px] rounded-xl bg-[#722637] hover:bg-[#5a1d2b] text-white text-sm font-semibold shadow-sm cursor-pointer transition-colors"
+                  >
+                    <UserPlus className="w-4 h-4" />
+                    Colocar Usuário
+                  </button>
+                </div>
               </div>
 
               <div className="bg-white rounded-xl border border-[var(--border-hairline)] shadow-2xs overflow-hidden">
                 <div className="overflow-x-auto">
-                  <table className="w-full min-w-[680px] text-left border-collapse">
+                  <table className="w-full min-w-[760px] text-left border-collapse">
                     <thead>
                       <tr className="border-b border-[var(--border-hairline)] text-[11px] font-semibold text-[var(--ink-muted)] uppercase tracking-wider bg-[var(--bg-subtle)]">
                         <th className="p-4">Colaborador</th>
                         <th className="p-4">Função / Perfil</th>
+                        <th className="p-4">Senha / Acesso</th>
                         <th className="p-4">Módulos com Acesso Autorizado</th>
                         <th className="p-4 text-right">Ações</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[var(--border-row)] text-sm">
-                      {users.map((usr) => (
-                        <tr key={usr.id} className="hover:bg-[var(--bg-subtle)]">
-                          <td className="p-4 font-semibold text-[var(--ink-primary)]">
-                            <div>{usr.name}</div>
-                            {usr.code && (
-                              <div className="text-[11px] text-[var(--ink-muted)] font-normal">Código de acesso configurado</div>
-                            )}
-                          </td>
-                          <td className="p-4">
-                            <span className="px-2.5 py-1 rounded-full bg-[#f8eff0] text-[#722637] text-xs font-bold whitespace-nowrap">
-                              {usr.role}
-                            </span>
-                          </td>
-                          <td className="p-4">
-                            <div className="flex flex-wrap gap-1.5">
-                              {(usr.modules || []).map((mod) => (
-                                <span key={mod} className="px-2 py-0.5 rounded bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-[var(--ink-secondary)] text-[11px] font-medium">
-                                  {mod === 'dashboard'
-                                    ? 'Dashboard'
-                                    : mod === 'agenda'
-                                      ? 'Agenda'
-                                      : mod === 'patients'
-                                        ? 'Pacientes'
-                                        : mod === 'prices'
-                                          ? 'Preços'
-                                          : mod === 'finance'
-                                            ? 'Financeiro'
-                                            : mod === 'commissions'
-                                              ? 'Comissões'
-                                              : mod === 'operations'
-                                                ? 'Papel Timbrado'
-                                                : mod === 'lgpd'
-                                                  ? 'LGPD & Privacidade'
-                                                  : 'Usuários'}
+                      {users.map((usr) => {
+                        const hasPassword = Boolean(usr.code && usr.code.trim());
+                        const isProtectedAdmin = usr.id === 'usr-admin';
+                        return (
+                          <tr key={usr.id} className="hover:bg-[var(--bg-subtle)]">
+                            <td className="p-4 font-semibold text-[var(--ink-primary)]">
+                              <div className="flex items-center gap-2">
+                                <span>{usr.name}</span>
+                                {authenticatedUser &&
+                                  (authenticatedUser.id === usr.id ||
+                                    (!authenticatedUser.id && authenticatedUser.name === usr.name)) && (
+                                    <span className="text-[10px] font-bold uppercase tracking-wide px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                      Você
+                                    </span>
+                                  )}
+                              </div>
+                            </td>
+                            <td className="p-4">
+                              <span className="px-2.5 py-1 rounded-full bg-[#f8eff0] text-[#722637] text-xs font-bold whitespace-nowrap">
+                                {usr.role}
+                              </span>
+                            </td>
+                            <td className="p-4 whitespace-nowrap">
+                              <div className="flex items-center gap-2">
+                                <span
+                                  className={`inline-flex items-center gap-1 text-xs font-semibold ${
+                                    hasPassword ? 'text-emerald-700' : 'text-amber-700'
+                                  }`}
+                                >
+                                  <Lock className="w-3.5 h-3.5" />
+                                  {hasPassword ? 'Senha ativa' : 'Sem senha'}
                                 </span>
-                              ))}
-                            </div>
-                          </td>
-                          <td className="p-4 text-right whitespace-nowrap">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingUserId(usr.id);
-                                setNewUserForm({
-                                  name: usr.name,
-                                  code: usr.code || '',
-                                  role: usr.role,
-                                  modules: usr.modules || []
-                                });
-                                setShowNewUserModal(true);
-                              }}
-                              className="p-2 rounded-lg text-[#722637] hover:bg-[#f8eff0] mr-1 cursor-pointer"
-                              title="Editar usuário e permissões"
-                            >
-                              <Edit3 className="w-4 h-4" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteUser(usr.id)}
-                              className="p-2 rounded-lg text-rose-500 hover:bg-rose-50 cursor-pointer"
-                              title="Remover usuário"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
+                                <button
+                                  type="button"
+                                  onClick={() => openPasswordModal(usr.id)}
+                                  className="text-xs font-bold text-[#722637] hover:underline cursor-pointer"
+                                >
+                                  {hasPassword ? 'Trocar senha' : 'Definir senha'}
+                                </button>
+                              </div>
+                            </td>
+                            <td className="p-4">
+                              <div className="flex flex-wrap gap-1.5">
+                                {(usr.modules || []).map((mod) => (
+                                  <span key={mod} className="px-2 py-0.5 rounded bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-[var(--ink-secondary)] text-[11px] font-medium">
+                                    {mod === 'dashboard'
+                                      ? 'Dashboard'
+                                      : mod === 'agenda'
+                                        ? 'Agenda'
+                                        : mod === 'patients'
+                                          ? 'Pacientes'
+                                          : mod === 'prices'
+                                            ? 'Preços'
+                                            : mod === 'finance'
+                                              ? 'Financeiro'
+                                              : mod === 'commissions'
+                                                ? 'Comissões'
+                                                : mod === 'operations'
+                                                  ? 'Papel Timbrado'
+                                                  : mod === 'lgpd'
+                                                    ? 'LGPD & Privacidade'
+                                                    : 'Usuários'}
+                                  </span>
+                                ))}
+                              </div>
+                            </td>
+                            <td className="p-4 text-right whitespace-nowrap">
+                              <button
+                                type="button"
+                                onClick={() => openPasswordModal(usr.id)}
+                                className="p-2 rounded-lg text-[var(--ink-secondary)] hover:text-[#722637] hover:bg-[#f8eff0] mr-1 cursor-pointer"
+                                title="Trocar senha de acesso"
+                              >
+                                <Key className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingUserId(usr.id);
+                                  setUserModalError('');
+                                  setShowUserModalCode(false);
+                                  setNewUserForm({
+                                    name: usr.name,
+                                    code: '',
+                                    role: usr.role,
+                                    modules: usr.modules || []
+                                  });
+                                  setShowNewUserModal(true);
+                                }}
+                                className="p-2 rounded-lg text-[#722637] hover:bg-[#f8eff0] mr-1 cursor-pointer"
+                                title="Editar usuário e permissões"
+                              >
+                                <Edit3 className="w-4 h-4" />
+                              </button>
+                              {!isProtectedAdmin && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteUser(usr.id)}
+                                  className="p-2 rounded-lg text-rose-500 hover:bg-rose-50 cursor-pointer"
+                                  title="Remover usuário"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -5447,9 +5724,16 @@ export default function App() {
                   <form onSubmit={handleCreateUser} className="bg-white rounded-2xl max-w-md w-full p-5 sm:p-6 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto border border-[var(--border-hairline)]">
                     <div className="flex items-center justify-between">
                       <h3 className="font-display font-bold text-lg text-[var(--ink-primary)]">
-                        {editingUserId ? 'Editar Usuário e Permissões' : 'Cadastrar Novo Usuário'}
+                        {editingUserId ? 'Editar Usuário e Permissões' : 'Colocar Novo Usuário para Acesso'}
                       </h3>
-                      <button type="button" onClick={() => setShowNewUserModal(false)} className="p-1.5 rounded-lg text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowNewUserModal(false);
+                          setUserModalError('');
+                        }}
+                        className="p-1.5 rounded-lg text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+                      >
                         <X className="w-5 h-5" />
                       </button>
                     </div>
@@ -5461,21 +5745,44 @@ export default function App() {
                           type="text"
                           required
                           value={newUserForm.name}
-                          onChange={(e) => setNewUserForm(p => ({ ...p, name: e.target.value }))}
+                          onChange={(e) => {
+                            setNewUserForm(p => ({ ...p, name: e.target.value }));
+                            setUserModalError('');
+                          }}
                           placeholder="Ex: Dr. Carlos Silva"
                           className="w-full px-3.5 py-2.5 rounded-xl border border-[var(--border-control)] text-sm outline-none focus:border-[#722637]"
                         />
                       </div>
                       <div>
-                        <label className="block text-xs font-bold text-[var(--ink-secondary)] mb-1">Código de Acesso (PIN) <span className="font-normal text-[var(--ink-muted)]">(opcional)</span></label>
-                        <input
-                          type="password"
-                          inputMode="numeric"
-                          value={newUserForm.code || ''}
-                          onChange={(e) => setNewUserForm(p => ({ ...p, code: e.target.value }))}
-                          placeholder="Defina um código numérico para login"
-                          className="w-full px-3.5 py-2.5 rounded-xl border border-[var(--border-control)] text-sm outline-none focus:border-[#722637]"
-                        />
+                        <label className="block text-xs font-bold text-[var(--ink-secondary)] mb-1">
+                          {editingUserId ? (
+                            <>Nova Senha / Código de Acesso <span className="font-normal text-[var(--ink-muted)]">(opcional — deixe vazio para manter atual)</span></>
+                          ) : (
+                            <>Senha / Código de Acesso *</>
+                          )}
+                        </label>
+                        <div className="relative flex items-center">
+                          <input
+                            type={showUserModalCode ? 'text' : 'password'}
+                            required={!editingUserId}
+                            maxLength={32}
+                            value={newUserForm.code || ''}
+                            onChange={(e) => {
+                              setNewUserForm(p => ({ ...p, code: e.target.value }));
+                              setUserModalError('');
+                            }}
+                            placeholder={editingUserId ? 'Digite uma nova senha se desejar alterar' : 'Mínimo 4 caracteres para login'}
+                            className="w-full pl-3.5 pr-10 py-2.5 rounded-xl border border-[var(--border-control)] text-sm outline-none focus:border-[#722637]"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowUserModalCode((v) => !v)}
+                            className="absolute right-2.5 p-1.5 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+                            title={showUserModalCode ? 'Ocultar senha' : 'Mostrar senha'}
+                          >
+                            {showUserModalCode ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                          </button>
+                        </div>
                       </div>
                       <div>
                         <label className="block text-xs font-bold text-[var(--ink-secondary)] mb-1">Perfil / Função</label>
@@ -5485,6 +5792,7 @@ export default function App() {
                           className="w-full px-3.5 py-2.5 rounded-xl border border-[var(--border-control)] text-sm bg-white outline-none focus:border-[#722637]"
                         >
                           <option value="Administrador">Administrador</option>
+                          <option value="Administrador Geral">Administrador Geral</option>
                           <option value="Dentista / Médico">Dentista / Médico</option>
                           <option value="Recepcionista">Recepcionista</option>
                           <option value="Financeiro">Financeiro</option>
@@ -5516,6 +5824,7 @@ export default function App() {
                                       ? [...newUserForm.modules, mod.id]
                                       : newUserForm.modules.filter(m => m !== mod.id);
                                     setNewUserForm(p => ({ ...p, modules: next }));
+                                    setUserModalError('');
                                   }}
                                   className="rounded accent-[#722637]"
                                 />
@@ -5525,12 +5834,21 @@ export default function App() {
                           })}
                         </div>
                       </div>
+
+                      {userModalError && (
+                        <p className="text-xs font-semibold text-rose-600 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">
+                          {userModalError}
+                        </p>
+                      )}
                     </div>
 
                     <div className="flex justify-end gap-2 pt-2">
                       <button
                         type="button"
-                        onClick={() => setShowNewUserModal(false)}
+                        onClick={() => {
+                          setShowNewUserModal(false);
+                          setUserModalError('');
+                        }}
                         className="px-4 py-2.5 rounded-xl bg-[var(--bg-subtle)] text-[var(--ink-secondary)] text-sm font-semibold cursor-pointer"
                       >
                         Cancelar
@@ -5539,7 +5857,138 @@ export default function App() {
                         type="submit"
                         className="px-5 py-2.5 rounded-xl bg-[#722637] hover:bg-[#5a1d2b] text-white text-sm font-bold cursor-pointer"
                       >
-                        Salvar Usuário
+                        {editingUserId ? 'Salvar Alterações' : 'Liberar Acesso'}
+                      </button>
+                    </div>
+                  </form>
+                </div>
+              )}
+
+              {/* MODAL TROCAR SENHA DE ACESSO */}
+              {showPasswordModal && (
+                <div className="fixed inset-0 z-50 bg-[#1b1312]/70 backdrop-blur-xs flex items-center justify-center p-4">
+                  <form onSubmit={handleChangePassword} className="bg-white rounded-2xl max-w-md w-full p-5 sm:p-6 shadow-2xl space-y-4 border border-[var(--border-hairline)]">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-2.5">
+                        <div className="w-9 h-9 rounded-xl bg-[#f8eff0] text-[#722637] flex items-center justify-center">
+                          <Key className="w-4 h-4" />
+                        </div>
+                        <div>
+                          <h3 className="font-display font-bold text-lg text-[var(--ink-primary)]">
+                            Trocar Senha de Acesso
+                          </h3>
+                          <p className="text-xs text-[var(--ink-secondary)]">
+                            Atualize a senha utilizada para entrar no sistema.
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowPasswordModal(false);
+                          setPasswordModalError('');
+                        }}
+                        className="p-1.5 rounded-lg text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+                      >
+                        <X className="w-5 h-5" />
+                      </button>
+                    </div>
+
+                    <div className="space-y-3">
+                      <div>
+                        <label className="block text-xs font-bold text-[var(--ink-secondary)] mb-1">Usuário *</label>
+                        <select
+                          value={passwordForm.userId}
+                          onChange={(e) => {
+                            setPasswordForm(p => ({ ...p, userId: e.target.value }));
+                            setPasswordModalError('');
+                          }}
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-[var(--border-control)] text-sm bg-white outline-none focus:border-[#722637]"
+                        >
+                          {users.map((u) => (
+                            <option key={u.id} value={u.id}>
+                              {u.name} ({u.role})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-bold text-[var(--ink-secondary)] mb-1">Nova Senha / Código de Acesso *</label>
+                        <div className="relative flex items-center">
+                          <input
+                            type={showNewPassword ? 'text' : 'password'}
+                            required
+                            maxLength={32}
+                            autoFocus
+                            value={passwordForm.newCode}
+                            onChange={(e) => {
+                              setPasswordForm(p => ({ ...p, newCode: e.target.value }));
+                              setPasswordModalError('');
+                            }}
+                            placeholder="Mínimo 4 caracteres"
+                            className="w-full pl-3.5 pr-10 py-2.5 rounded-xl border border-[var(--border-control)] text-sm outline-none focus:border-[#722637]"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowNewPassword((v) => !v)}
+                            className="absolute right-2.5 p-1.5 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+                            title={showNewPassword ? 'Ocultar senha' : 'Mostrar senha'}
+                          >
+                            {showNewPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                          </button>
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-bold text-[var(--ink-secondary)] mb-1">Confirmar Nova Senha *</label>
+                        <div className="relative flex items-center">
+                          <input
+                            type={showConfirmPassword ? 'text' : 'password'}
+                            required
+                            maxLength={32}
+                            value={passwordForm.confirmCode}
+                            onChange={(e) => {
+                              setPasswordForm(p => ({ ...p, confirmCode: e.target.value }));
+                              setPasswordModalError('');
+                            }}
+                            placeholder="Repita a nova senha"
+                            className="w-full pl-3.5 pr-10 py-2.5 rounded-xl border border-[var(--border-control)] text-sm outline-none focus:border-[#722637]"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowConfirmPassword((v) => !v)}
+                            className="absolute right-2.5 p-1.5 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+                            title={showConfirmPassword ? 'Ocultar senha' : 'Mostrar senha'}
+                          >
+                            {showConfirmPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                          </button>
+                        </div>
+                      </div>
+
+                      {passwordModalError && (
+                        <p className="text-xs font-semibold text-rose-600 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">
+                          {passwordModalError}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="flex justify-end gap-2 pt-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowPasswordModal(false);
+                          setPasswordModalError('');
+                        }}
+                        className="px-4 py-2.5 rounded-xl bg-[var(--bg-subtle)] text-[var(--ink-secondary)] text-sm font-semibold cursor-pointer"
+                      >
+                        Cancelar
+                      </button>
+                      <button
+                        type="submit"
+                        className="px-5 py-2.5 rounded-xl bg-[#722637] hover:bg-[#5a1d2b] text-white text-sm font-bold cursor-pointer"
+                      >
+                        Salvar Nova Senha
                       </button>
                     </div>
                   </form>

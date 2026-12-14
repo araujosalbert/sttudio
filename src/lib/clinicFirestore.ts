@@ -745,6 +745,32 @@ export async function fsUpdateUser(
   }
 }
 
+export async function fsSaveUser(
+  clinicId: string,
+  uid: string,
+  user: Record<string, unknown>
+) {
+  const id = sanitizeDocId(user.id, 'usr');
+  const path = `clinics/${clinicId}/users/${id}`;
+  const ref = doc(db, 'clinics', clinicId, 'users', id);
+  try {
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      await updateDoc(ref, {
+        name: clampStr(user.name, 200, 'Usuário'),
+        code: clampStr(user.code || '', 32),
+        role: clampStr(user.role, 80, 'Recepcionista'),
+        modules: sanitizeModules(user.modules),
+        updatedAt: serverTimestamp()
+      });
+    } else {
+      await setDoc(ref, buildUserPayload(uid, user, true));
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
 export async function fsDeleteUser(clinicId: string, userId: string) {
   const id = sanitizeDocId(userId, 'usr');
   const path = `clinics/${clinicId}/users/${id}`;
