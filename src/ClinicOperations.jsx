@@ -115,7 +115,12 @@ function sanitizeEditorHtml(html) {
 export default function ClinicOperations({
   patients = [],
   dentists = [],
-  preselectedPatientId = ''
+  preselectedPatientId = '',
+  remoteTemplates = null,
+  remoteClinicName = '',
+  onSaveRemoteTemplate = null,
+  onDeleteRemoteTemplate = null,
+  onSaveRemoteClinicName = null
 }) {
   const stored = useMemo(() => readOperationsState(KEY), []);
   const [section, setSection] = useState('documents');
@@ -131,7 +136,7 @@ export default function ClinicOperations({
     return DEFAULT_TEMPLATES;
   });
 
-  const [clinicName, setClinicName] = useState(stored.clinicName || CLINIC_INFO.name);
+  const [clinicName, setClinicName] = useState(remoteClinicName || stored.clinicName || CLINIC_INFO.name);
   const [selectedPatientId, setSelectedPatientId] = useState(preselectedPatientId || patients[0]?.id || '');
   const [customPatientName, setCustomPatientName] = useState('');
   const [customPatientCpf, setCustomPatientCpf] = useState('');
@@ -173,6 +178,24 @@ export default function ClinicOperations({
       setSection('documents');
     }
   }, [preselectedPatientId]);
+
+  useEffect(() => {
+    if (Array.isArray(remoteTemplates)) {
+      const merged = [...DEFAULT_TEMPLATES];
+      remoteTemplates.forEach((rt) => {
+        if (rt?.id && !merged.some((t) => t.id === rt.id)) {
+          merged.push(rt);
+        }
+      });
+      setTemplates(merged);
+    }
+  }, [remoteTemplates]);
+
+  useEffect(() => {
+    if (remoteClinicName) {
+      setClinicName(remoteClinicName);
+    }
+  }, [remoteClinicName]);
 
   // Sync editor DOM only when switching templates or resetting
   useEffect(() => {
@@ -285,6 +308,9 @@ export default function ClinicOperations({
     setSelectedTemplateId(newTpl.id);
     setNewTemplateName('');
     persist(next);
+    if (typeof onSaveRemoteTemplate === 'function') {
+      void onSaveRemoteTemplate(newTpl);
+    }
     showNotice(`Modelo "${newTpl.name}" salvo com sucesso!`);
   };
 
@@ -294,6 +320,9 @@ export default function ClinicOperations({
     const next = templates.filter((t) => t.id !== tplId);
     setTemplates(next);
     persist(next);
+    if (typeof onDeleteRemoteTemplate === 'function') {
+      void onDeleteRemoteTemplate(tplId);
+    }
     handleSelectTemplate(DEFAULT_TEMPLATES[0]);
     showNotice('Modelo personalizado removido.');
   };
@@ -1053,6 +1082,9 @@ export default function ClinicOperations({
               type="button"
               onClick={() => {
                 persist();
+                if (typeof onSaveRemoteClinicName === 'function') {
+                  void onSaveRemoteClinicName(clinicName);
+                }
                 showNotice('Configurações da clínica salvas.');
               }}
               className="rounded-xl bg-[#722637] hover:bg-[#5a1d2b] px-4 py-2.5 text-sm font-semibold text-white cursor-pointer"

@@ -43,7 +43,6 @@ import {
   CreditCard,
   ClipboardList,
   Smile,
-  RefreshCw,
   Info,
   Printer,
   Menu,
@@ -57,6 +56,7 @@ import {
   History,
   GitBranch
 } from 'lucide-react';
+import { onAuthStateChanged } from 'firebase/auth';
 import {
   SYSTEM_VERSION,
   SYSTEM_BRANCH,
@@ -65,13 +65,50 @@ import {
   SYSTEM_CHANGELOG
 } from './constants/versioning.js';
 import { openLetterheadDocument, openExternalLinkSafe } from './utils/letterheadPrint.js';
+import { readOperationsState } from './modules/clinic-operations/utils.js';
 import {
-  initGoogleCalendarAuth,
-  signInGoogleCalendar,
-  signOutGoogleCalendar,
-  fetchAllGoogleCalendarEvents,
-  parseGoogleEventDateTime
-} from './utils/googleCalendar.js';
+  auth,
+  CLINIC_OWNER_EMAIL,
+  ensureValidFirebaseUser,
+  resolveClinicId,
+  signInWithGoogleClinic,
+  signOutGoogleClinic
+} from './lib/firebase';
+import {
+  loadOrInitClinicWorkspace,
+  fsSaveWorkspaceClinicInfo,
+  fsSaveWorkspaceLgpd,
+  fsCreateDentist,
+  fsUpdateDentist,
+  fsDeleteDentist,
+  fsCreateUser,
+  fsUpdateUser,
+  fsDeleteUser,
+  fsCreateProcedure,
+  fsUpdateProcedure,
+  fsCreatePatient,
+  fsUpdatePatientOdontogram,
+  fsUpdatePatientCustomPrices,
+  fsUpdatePatientAnamnesis,
+  fsCreateEvolution,
+  fsUpdateEvolutionSignature,
+  fsCreateBudget,
+  fsUpdateBudgetStatus,
+  fsUpdateBudgetSignature,
+  fsCreateAttachment,
+  fsCreateAppointment,
+  fsUpdateAppointmentStatus,
+  fsUpdateAppointmentTime,
+  fsCreateTransaction,
+  fsCreateTransactionsBatch,
+  fsUpdateTransactionStatus,
+  fsCreateFixedCost,
+  fsUpdateFixedCostAmount,
+  fsDeleteFixedCost,
+  fsCreatePaidCommission,
+  fsSaveDocumentTemplate,
+  fsDeleteDocumentTemplate
+} from './lib/clinicFirestore';
 
 
 // ============================================================================
@@ -542,6 +579,20 @@ const getNextMonthKeys = (count, startMonth = '2027-01') => {
 // ============================================================================
 
 export default function App() {
+  const [fatalFirestoreError, setFatalFirestoreError] = useState(null);
+  if (fatalFirestoreError) {
+    throw fatalFirestoreError;
+  }
+
+  const [firebaseUser, setFirebaseUser] = useState(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [googleAuthLoading, setGoogleAuthLoading] = useState(false);
+  const [googleAuthError, setGoogleAuthError] = useState('');
+  const [popupBlockedInIframe, setPopupBlockedInIframe] = useState(false);
+  const [remoteTemplates, setRemoteTemplates] = useState(null);
+  const [remoteClinicName, setRemoteClinicName] = useState('');
+  const hydratedCloudKeyRef = useRef('');
+
   const [authenticatedUser, setAuthenticatedUser] = useState(() => {
     try {
       const stored = sessionStorage.getItem('sttudio_authenticated_user');
@@ -552,6 +603,110 @@ export default function App() {
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState('');
   const [showPin, setShowPin] = useState(false);
+
+  const runCloudTask = (promise) => {
+    if (!promise || typeof promise.catch !== 'function') return;
+    promise.catch((err) => {
+      if (!auth.currentUser) {
+        setFirebaseUser(null);
+        return;
+      }
+      setFatalFirestoreError(err instanceof Error ? err : new Error(String(err)));
+    });
+  };
+
+  useEffect(() => {
+    let active = true;
+    const unsubscribe = onAuthStateChanged(auth, async (rawUser) => {
+      const user = rawUser ? await ensureValidFirebaseUser(rawUser) : null;
+      if (!active) return;
+      setFirebaseUser(user || null);
+      setAuthReady(true);
+      if (user && user.emailVerified) {
+        const isOwner = user.email?.trim().toLowerCase() === CLINIC_OWNER_EMAIL;
+        setAuthenticatedUser((prev) => {
+          if (prev) return prev;
+          const cloudUser = {
+            name: isOwner
+              ? CLINIC_INFO.dentistName
+              : user.displayName || user.email || 'Profissional',
+            role: isOwner
+              ? `Cirurgiã-Dentista • ${CLINIC_INFO.dentistCro} (Principal)`
+              : 'Administrador da Clínica',
+            email: user.email || '',
+            uid: user.uid,
+            modules: [
+              'dashboard',
+              'agenda',
+              'patients',
+              'prices',
+              'finance',
+              'commissions',
+              'users',
+              'lgpd',
+              'operations'
+            ]
+          };
+          try {
+            sessionStorage.setItem('sttudio_authenticated_user', JSON.stringify(cloudUser));
+          } catch {}
+          return cloudUser;
+        });
+      }
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, []);
+
+  const handleGoogleLogin = async () => {
+    setGoogleAuthError('');
+    setPopupBlockedInIframe(false);
+    setGoogleAuthLoading(true);
+    try {
+      const user = await signInWithGoogleClinic();
+      if (user) {
+        const isOwner = user.email?.trim().toLowerCase() === CLINIC_OWNER_EMAIL;
+        const cloudUser = {
+          name: isOwner
+            ? CLINIC_INFO.dentistName
+            : user.displayName || user.email || 'Profissional',
+          role: isOwner
+            ? `Cirurgiã-Dentista • ${CLINIC_INFO.dentistCro} (Principal)`
+            : 'Administrador da Clínica',
+          email: user.email || '',
+          uid: user.uid,
+          modules: [
+            'dashboard',
+            'agenda',
+            'patients',
+            'prices',
+            'finance',
+            'commissions',
+            'users',
+            'lgpd',
+            'operations'
+          ]
+        };
+        setAuthenticatedUser(cloudUser);
+        try {
+          sessionStorage.setItem('sttudio_authenticated_user', JSON.stringify(cloudUser));
+        } catch {}
+        triggerToast(`Conectado com Google: ${cloudUser.name}`, 'success');
+      }
+    } catch (err) {
+      const code = err?.code || '';
+      if (code === 'auth/popup-blocked') {
+        setPopupBlockedInIframe(true);
+        setGoogleAuthError('O navegador bloqueou a janela de login. Permita popups ou abra o aplicativo em uma nova aba.');
+      } else if (code !== 'auth/popup-closed-by-user' && code !== 'auth/cancelled-popup-request') {
+        setGoogleAuthError('Não foi possível autenticar com o Google. Tente novamente.');
+      }
+    } finally {
+      setGoogleAuthLoading(false);
+    }
+  };
 
   const handlePinLogin = (e) => {
     e.preventDefault();
@@ -608,11 +763,17 @@ export default function App() {
     }
   };
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
+    hydratedCloudKeyRef.current = '';
     setAuthenticatedUser(null);
     try {
       sessionStorage.removeItem('sttudio_authenticated_user');
     } catch (e) {}
+    if (firebaseUser) {
+      try {
+        await signOutGoogleClinic();
+      } catch {}
+    }
     setPinInput('');
     setPinError('');
     triggerToast('Sessão encerrada com segurança.', 'info');
@@ -621,7 +782,15 @@ export default function App() {
   const loadInitialState = () => {
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
-      if (saved) return JSON.parse(saved);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        return {
+          ...parsed,
+          appointments: Array.isArray(parsed.appointments)
+            ? parsed.appointments.filter((a) => !a?.googleEventId)
+            : []
+        };
+      }
     } catch (e) {
       console.error('Erro ao ler dados salvos:', e);
     }
@@ -694,7 +863,7 @@ export default function App() {
   const [editingUserId, setEditingUserId] = useState(null);
   const [newUserForm, setNewUserForm] = useState({
     name: '',
-    email: '',
+    code: '',
     role: 'Dentista / Médico',
     modules: ['dashboard', 'agenda', 'patients']
   });
@@ -708,47 +877,139 @@ export default function App() {
     return { accepted: false, acceptedAt: null, acceptedBy: null, version: SYSTEM_VERSION };
   });
 
+  const cloudClinicId = useMemo(() => resolveClinicId(firebaseUser), [firebaseUser]);
+  const cloudContext = useMemo(() => {
+    if (!authReady || !firebaseUser || !firebaseUser.emailVerified || !cloudClinicId) {
+      return null;
+    }
+    return { clinicId: cloudClinicId, uid: firebaseUser.uid };
+  }, [authReady, firebaseUser, cloudClinicId]);
+
+  useEffect(() => {
+    if (!cloudContext) return;
+    const key = `${cloudContext.clinicId}:${cloudContext.uid}`;
+    if (hydratedCloudKeyRef.current === key) return;
+    hydratedCloudKeyRef.current = key;
+
+    let cancelled = false;
+    let completed = false;
+    const opsState = readOperationsState('odontoflow_operations_v2');
+
+    loadOrInitClinicWorkspace(cloudContext.clinicId, cloudContext.uid, {
+      clinicName: opsState.clinicName || CLINIC_INFO.name,
+      clinicEmail: CLINIC_INFO.email,
+      lgpdAcceptance: systemLgpdAcceptance,
+      procedures,
+      patients,
+      appointments,
+      transactions,
+      dentists,
+      fixedCosts,
+      paidCommissions,
+      users,
+      documentTemplates: Array.isArray(opsState.templates) ? opsState.templates : []
+    })
+      .then((hydrated) => {
+        if (cancelled) return;
+        completed = true;
+        if (!hydrated) {
+          hydratedCloudKeyRef.current = '';
+          setFirebaseUser(null);
+          return;
+        }
+        if (Array.isArray(hydrated.dentists) && hydrated.dentists.length > 0) {
+          setDentists(hydrated.dentists);
+        }
+        if (Array.isArray(hydrated.users) && hydrated.users.length > 0) {
+          setUsers(hydrated.users);
+        }
+        if (Array.isArray(hydrated.procedures) && hydrated.procedures.length > 0) {
+          setProcedures(hydrated.procedures);
+        }
+        if (Array.isArray(hydrated.fixedCosts) && hydrated.fixedCosts.length > 0) {
+          setFixedCosts(hydrated.fixedCosts);
+        }
+        setPatients(hydrated.patients || []);
+        setAppointments(hydrated.appointments || []);
+        setTransactions(hydrated.transactions || []);
+        setPaidCommissions(hydrated.paidCommissions || {});
+        if (hydrated.lgpdAcceptance) {
+          setSystemLgpdAcceptance(hydrated.lgpdAcceptance);
+        }
+        if (Array.isArray(hydrated.documentTemplates)) {
+          setRemoteTemplates(hydrated.documentTemplates);
+        }
+        if (hydrated.clinicName) {
+          setRemoteClinicName(hydrated.clinicName);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          hydratedCloudKeyRef.current = '';
+          if (!auth.currentUser) {
+            setFirebaseUser(null);
+            return;
+          }
+          setFatalFirestoreError(err instanceof Error ? err : new Error(String(err)));
+        }
+      });
+
+    return () => {
+      cancelled = true;
+      if (!completed) {
+        hydratedCloudKeyRef.current = '';
+      }
+    };
+  }, [cloudContext?.clinicId, cloudContext?.uid]);
+
   const handleCreateUser = (e) => {
     e.preventDefault();
-    if (!newUserForm.name.trim() || !newUserForm.email.trim()) {
-      triggerToast('Preencha nome e e-mail do usuário.', 'error');
+    if (!newUserForm.name.trim()) {
+      triggerToast('Preencha o nome do usuário.', 'error');
       return;
     }
+    const cleanCode = (newUserForm.code || '').trim();
     if (editingUserId) {
+      const existingUser = users.find((u) => u.id === editingUserId);
+      const updatedUser = {
+        name: newUserForm.name.trim(),
+        code: cleanCode || existingUser?.code || '',
+        role: newUserForm.role,
+        modules: newUserForm.modules
+      };
       setUsers((prev) =>
-        prev.map((u) =>
-          u.id === editingUserId
-            ? {
-                ...u,
-                name: newUserForm.name.trim(),
-                email: newUserForm.email.trim(),
-                role: newUserForm.role,
-                modules: newUserForm.modules
-              }
-            : u
-        )
+        prev.map((u) => (u.id === editingUserId ? { ...u, ...updatedUser } : u))
       );
+      if (cloudContext) {
+        runCloudTask(fsUpdateUser(cloudContext.clinicId, editingUserId, updatedUser));
+      }
       setEditingUserId(null);
       setShowNewUserModal(false);
-      setNewUserForm({ name: '', email: '', role: 'Dentista / Médico', modules: ['dashboard', 'agenda', 'patients'] });
+      setNewUserForm({ name: '', code: '', role: 'Dentista / Médico', modules: ['dashboard', 'agenda', 'patients'] });
       triggerToast('Permissões e dados do usuário atualizados com sucesso!');
     } else {
       const created = {
         id: `usr-${Date.now()}`,
         name: newUserForm.name.trim(),
-        email: newUserForm.email.trim(),
+        code: cleanCode,
         role: newUserForm.role,
         modules: newUserForm.modules
       };
       setUsers((prev) => [...prev, created]);
+      if (cloudContext) {
+        runCloudTask(fsCreateUser(cloudContext.clinicId, cloudContext.uid, created));
+      }
       setShowNewUserModal(false);
-      setNewUserForm({ name: '', email: '', role: 'Dentista / Médico', modules: ['dashboard', 'agenda', 'patients'] });
+      setNewUserForm({ name: '', code: '', role: 'Dentista / Médico', modules: ['dashboard', 'agenda', 'patients'] });
       triggerToast(`Usuário ${created.name} cadastrado com sucesso!`);
     }
   };
 
   const handleDeleteUser = (userId) => {
     setUsers((prev) => prev.filter((u) => u.id !== userId));
+    if (cloudContext) {
+      runCloudTask(fsDeleteUser(cloudContext.clinicId, userId));
+    }
     triggerToast('Usuário removido.', 'info');
   };
 
@@ -756,7 +1017,7 @@ export default function App() {
   const [globalSearch, setGlobalSearch] = useState('');
   const [toast, setToast] = useState(null);
 
-  // Estados da Agenda & Google Calendar (token em memória apenas, sincronismo automático completo)
+  // Estados da Agenda
   const [selectedDate, setSelectedDate] = useState(todayIso);
   const [selectedDentistFilter, setSelectedDentistFilter] = useState('all');
   const [showNewAptModal, setShowNewAptModal] = useState(false);
@@ -768,18 +1029,6 @@ export default function App() {
     time: '11:00',
     notes: ''
   });
-  const [gcalUser, setGcalUser] = useState(null);
-  const [gcalToken, setGcalToken] = useState(null);
-  const [gcalLoading, setGcalLoading] = useState(false);
-  const [gcalLastSync, setGcalLastSync] = useState(null);
-  const [gcalSyncedCount, setGcalSyncedCount] = useState(0);
-  const [gcalError, setGcalError] = useState(null);
-  const [gcalPopupBlocked, setGcalPopupBlocked] = useState(false);
-  const [gcalShowList, setGcalShowList] = useState(false);
-  const gcalSyncingRef = useRef(false);
-  const gcalTokenRef = useRef(null);
-  const patientsRef = useRef(initial.patients);
-  const dentistsRef = useRef(initial.dentists);
 
   // Estados de Pacientes & Prontuário
   const [selectedPatientId, setSelectedPatientId] = useState(initial.patients[0]?.id || null);
@@ -891,32 +1140,6 @@ export default function App() {
       console.warn('Espaço no localStorage próximo do limite.', e);
     }
   }, [procedures, patients, appointments, transactions, dentists, fixedCosts, paidCommissions, users]);
-
-  useEffect(() => {
-    gcalTokenRef.current = gcalToken;
-  }, [gcalToken]);
-
-  useEffect(() => {
-    patientsRef.current = patients;
-  }, [patients]);
-
-  useEffect(() => {
-    dentistsRef.current = dentists;
-  }, [dentists]);
-
-  useEffect(() => {
-    const unsub = initGoogleCalendarAuth(
-      (user, token) => {
-        setGcalUser(user);
-        setGcalToken(token);
-      },
-      () => {
-        setGcalUser(null);
-        setGcalToken(null);
-      }
-    );
-    return () => unsub();
-  }, []);
 
   const triggerToast = (msg, type = 'success') => {
     setToast({ msg, type });
@@ -1060,40 +1283,59 @@ export default function App() {
     });
   }, [dentists, patients, commissionMonth, paidCommissions]);
 
-  const handleUpdateDentistRate = (dentistId, newRate) => {
+  const handleUpdateDentistRate = (dentistId, newRate, persist = true) => {
     const num = Math.max(0, Math.min(100, Number(newRate) || 0));
     setDentists((prev) =>
       prev.map((d) => (d.id === dentistId ? { ...d, commissionRate: num } : d))
     );
-    triggerToast(`Percentual de comissão atualizado para ${num}%.`);
+    if (persist) {
+      if (cloudContext) {
+        runCloudTask(fsUpdateDentist(cloudContext.clinicId, dentistId, { commissionRate: num }));
+      }
+      triggerToast(`Percentual de comissão atualizado para ${num}%.`);
+    }
   };
 
   const handlePayCommission = (item) => {
     const key = `${item.dentist.id}_${commissionMonth}`;
     if (paidCommissions[key]) return;
 
+    const paidInfo = {
+      paidAt: new Date().toISOString().slice(0, 10),
+      amount: item.totalCommission
+    };
+
+    const commissionTx = {
+      id: `tr-comm-${Date.now()}`,
+      date: new Date().toISOString().slice(0, 10),
+      monthKey: commissionMonth,
+      description: `Comissão (${item.dentist.commissionRate}%) - ${item.dentist.name} (${commissionMonth})`,
+      category: 'Comissões Dentistas',
+      type: 'expense',
+      amount: item.totalCommission,
+      status: 'Pago',
+      method: 'Transferência / PIX'
+    };
+
     setPaidCommissions((prev) => ({
       ...prev,
-      [key]: {
-        paidAt: new Date().toISOString().slice(0, 10),
-        amount: item.totalCommission
-      }
+      [key]: paidInfo
     }));
 
-    setTransactions((prev) => [
-      {
-        id: `tr-comm-${Date.now()}`,
-        date: new Date().toISOString().slice(0, 10),
-        monthKey: commissionMonth,
-        description: `Comissão (${item.dentist.commissionRate}%) - ${item.dentist.name} (${commissionMonth})`,
-        category: 'Comissões Dentistas',
-        type: 'expense',
-        amount: item.totalCommission,
-        status: 'Pago',
-        method: 'Transferência / PIX'
-      },
-      ...prev
-    ]);
+    setTransactions((prev) => [commissionTx, ...prev]);
+
+    if (cloudContext) {
+      runCloudTask(
+        fsCreatePaidCommission(
+          cloudContext.clinicId,
+          cloudContext.uid,
+          item.dentist.id,
+          commissionMonth,
+          paidInfo
+        )
+      );
+      runCloudTask(fsCreateTransaction(cloudContext.clinicId, cloudContext.uid, commissionTx));
+    }
 
     triggerToast(`Comissão de ${formatBRL(item.totalCommission)} paga e lançada como saída no caixa!`);
   };
@@ -1129,11 +1371,21 @@ export default function App() {
         };
       })
     );
+    if (cloudContext) {
+      runCloudTask(
+        fsUpdatePatientAnamnesis(
+          cloudContext.clinicId,
+          patientId,
+          updatedAnamnesis,
+          derivedAlerts
+        )
+      );
+    }
     triggerToast('Ficha clínica de anamnese e alertas salvos no prontuário!');
   };
 
   // ============================================================================
-  // 2B. SEÇÃO ÚNICA DE ASSINATURAS, GOOGLE AGENDA & FOLHA DE ROSTO
+  // 2B. SEÇÃO ÚNICA DE ASSINATURAS & FOLHA DE ROSTO
   // ============================================================================
 
   const handleSaveItemSignature = (patientId, mode, itemId, dataUrl) => {
@@ -1143,6 +1395,7 @@ export default function App() {
     }
     const nowIso = new Date().toISOString();
     const targetPatient = patients.find((p) => p.id === patientId);
+    const signerName = targetPatient?.name || 'Paciente';
 
     setPatients((prev) =>
       prev.map((pat) => {
@@ -1178,6 +1431,26 @@ export default function App() {
       })
     );
 
+    if (cloudContext) {
+      if (mode === 'budget') {
+        runCloudTask(
+          fsUpdateBudgetSignature(cloudContext.clinicId, patientId, itemId, {
+            authorizationSignatureUrl: dataUrl,
+            authorizedAt: nowIso,
+            authorizedBy: signerName
+          })
+        );
+      } else {
+        runCloudTask(
+          fsUpdateEvolutionSignature(cloudContext.clinicId, patientId, itemId, {
+            signatureDataUrl: dataUrl,
+            signedAt: nowIso,
+            signedBy: signerName
+          })
+        );
+      }
+    }
+
     triggerToast(
       mode === 'budget'
         ? `Autorização de orçamento assinada por ${targetPatient?.name || 'paciente'}!`
@@ -1196,6 +1469,9 @@ export default function App() {
     try {
       localStorage.setItem('sttudio_system_lgpd_v1', JSON.stringify(payload));
     } catch (e) {}
+    if (cloudContext) {
+      runCloudTask(fsSaveWorkspaceLgpd(cloudContext.clinicId, payload));
+    }
     triggerToast('Termo de Sigilo Local & TCLE do sistema aceito e registrado.');
   };
 
@@ -1297,7 +1573,7 @@ export default function App() {
       <p style="margin-top:0;"><strong>Sistema:</strong> ${CLINIC_INFO.name} — ${SYSTEM_VERSION} (Branch ${SYSTEM_BRANCH})</p>
       <p><strong>Unidade Clínica:</strong> ${CLINIC_INFO.address} &nbsp;·&nbsp; <strong>Responsável Técnica:</strong> ${CLINIC_INFO.dentistName} (${CLINIC_INFO.dentistCro})</p>
       <p><strong>1. Política de Sigilo Local & Não-Exportação:</strong> Este sistema foi arquitetado para operar com retenção estritamente local no dispositivo autorizado da clínica (armazenamento local do navegador e sessão protegida por código pessoal), sem envio automático ou compartilhamento contínuo com servidores externos de terceiros.</p>
-      <p><strong>2. Resguardo Jurídico em Caso de Exportação Manual:</strong> Caso o operador ou administrador utilize recursos de exportação manual (arquivos CSV, impressão em PDF timbrado ou consulta ao Google Agenda), o tratamento e a guarda do arquivo gerado passam a observar integralmente a Lei Federal nº 13.709/2018 (LGPD), o sigilo odontológico (CFO) e a Lei nº 13.787/2018, resguardando juridicamente o sistema e a clínica contra uso indevido por terceiros.</p>
+      <p><strong>2. Resguardo Jurídico em Caso de Exportação Manual:</strong> Caso o operador ou administrador utilize recursos de exportação manual (arquivos CSV ou impressão em PDF timbrado), o tratamento e a guarda do arquivo gerado passam a observar integralmente a Lei Federal nº 13.709/2018 (LGPD), o sigilo odontológico (CFO) e a Lei nº 13.787/2018, resguardando juridicamente o sistema e a clínica contra uso indevido por terceiros.</p>
       <p><strong>3. Registro de Aceite do Operador:</strong> ${
         systemLgpdAcceptance.accepted
           ? `Aceito e validado por <strong>${systemLgpdAcceptance.acceptedBy}</strong> em ${formatDateBR(systemLgpdAcceptance.acceptedAt)} (${systemLgpdAcceptance.version}).`
@@ -1317,200 +1593,6 @@ export default function App() {
       includeDentistSignatureLine: true
     });
   };
-
-  const handleConnectGoogleCalendar = async () => {
-    setGcalLoading(true);
-    setGcalError(null);
-    setGcalPopupBlocked(false);
-    try {
-      const authResult = await signInGoogleCalendar();
-      if (authResult?.redirected) return;
-      const { user, accessToken } = authResult;
-      gcalTokenRef.current = accessToken;
-      setGcalUser(user);
-      setGcalToken(accessToken);
-      triggerToast(`Google Agenda conectado: ${user?.email || 'Conta Google'}`);
-      await handleSyncGoogleCalendar(accessToken, { silent: false });
-    } catch (err) {
-      const msg = err?.message || 'Não foi possível conectar ao Google Agenda.';
-      setGcalPopupBlocked(Boolean(err?.isPopupBlocked || /popup-blocked/i.test(msg)));
-      setGcalError(msg);
-      triggerToast(msg, 'error');
-    } finally {
-      setGcalLoading(false);
-    }
-  };
-
-  const handleDisconnectGoogleCalendar = async () => {
-    try {
-      await signOutGoogleCalendar();
-    } catch (e) {}
-    gcalTokenRef.current = null;
-    setGcalUser(null);
-    setGcalToken(null);
-    setGcalSyncedCount(0);
-    setGcalLastSync(null);
-    setGcalError(null);
-    setGcalPopupBlocked(false);
-    setGcalShowList(false);
-    triggerToast('Conta Google desconectada da agenda.', 'info');
-  };
-
-  const handleSyncGoogleCalendar = async (overrideToken, { silent = false } = {}) => {
-    const activeToken = overrideToken || gcalTokenRef.current;
-    if (!activeToken || gcalSyncingRef.current) return;
-    gcalSyncingRef.current = true;
-    setGcalError(null);
-    if (!silent) setGcalLoading(true);
-    try {
-      const { items, isComplete } = await fetchAllGoogleCalendarEvents(activeToken);
-      const currentDentists = dentistsRef.current || [];
-      const currentPatients = patientsRef.current || [];
-      const defaultDentistId = currentDentists[0]?.id || 'dent-1';
-
-      let addedCount = 0;
-      let updatedCount = 0;
-      let totalActiveGoogleEvents = 0;
-
-      const parsedEvents = [];
-      items.forEach((ev) => {
-        if (!ev?.id || ev.status === 'cancelled') return;
-        const parsedDt = parseGoogleEventDateTime(ev);
-        if (!parsedDt?.date) return;
-
-        totalActiveGoogleEvents += 1;
-        const rawSummary = (ev.summary || 'Compromisso Google Agenda').trim();
-        const matchedPatient = currentPatients.find((p) => {
-          const firstWord = (p.name || '').trim().toLowerCase().split(/\s+/)[0];
-          return firstWord && firstWord.length >= 3 && rawSummary.toLowerCase().includes(firstWord);
-        });
-
-        parsedEvents.push({
-          id: `apt-gcal-${ev.id}`,
-          googleEventId: ev.id,
-          date: parsedDt.date,
-          time: parsedDt.time,
-          duration: parsedDt.duration,
-          isAllDay: parsedDt.isAllDay,
-          patientId: matchedPatient?.id || '',
-          patientName: matchedPatient?.name || rawSummary,
-          dentistId: defaultDentistId,
-          procedureId: '',
-          procedureName: matchedPatient ? rawSummary : 'Evento (Google Agenda)',
-          status: 'Confirmado',
-          notes: ev.description || 'Sincronizado automaticamente do Google Agenda'
-        });
-      });
-
-      setAppointments((prev) => {
-        const nextByGoogleId = new Map();
-        parsedEvents.forEach((item) => nextByGoogleId.set(item.googleEventId, item));
-
-        const updatedExisting = [];
-        const seenGoogleIds = new Set();
-
-        prev.forEach((apt) => {
-          if (!apt.googleEventId) {
-            updatedExisting.push(apt);
-            return;
-          }
-          const remote = nextByGoogleId.get(apt.googleEventId);
-          if (remote) {
-            seenGoogleIds.add(apt.googleEventId);
-            const changed =
-              apt.date !== remote.date ||
-              apt.time !== remote.time ||
-              apt.duration !== remote.duration ||
-              Boolean(apt.isAllDay) !== Boolean(remote.isAllDay) ||
-              apt.patientName !== remote.patientName ||
-              apt.procedureName !== remote.procedureName ||
-              apt.notes !== remote.notes;
-            if (changed) updatedCount += 1;
-            updatedExisting.push({
-              ...apt,
-              ...remote,
-              status: apt.status || remote.status
-            });
-          } else if (!isComplete) {
-            updatedExisting.push(apt);
-          }
-        });
-
-        const newlyAdded = [];
-        nextByGoogleId.forEach((remote, gId) => {
-          if (!seenGoogleIds.has(gId)) {
-            addedCount += 1;
-            newlyAdded.push(remote);
-          }
-        });
-
-        return [...updatedExisting, ...newlyAdded];
-      });
-
-      setGcalSyncedCount(totalActiveGoogleEvents);
-      setGcalLastSync(new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }));
-      if (totalActiveGoogleEvents > 0 && !silent) {
-        setGcalShowList(true);
-      }
-
-      if (!silent) {
-        if (addedCount > 0 || updatedCount > 0) {
-          triggerToast(
-            `Google Agenda sincronizado: ${addedCount} novo(s), ${updatedCount} atualizado(s) (${totalActiveGoogleEvents} evento(s) no total).`
-          );
-        } else if (totalActiveGoogleEvents === 0) {
-          triggerToast('Conectado! Nenhum evento ativo encontrado na agenda principal do Google.', 'info');
-        } else {
-          triggerToast(`Agenda sincronizada automaticamente (${totalActiveGoogleEvents} evento(s)).`, 'info');
-        }
-      } else if (addedCount > 0 || updatedCount > 0) {
-        triggerToast(`Agenda atualizada automaticamente: +${addedCount} novo(s), ${updatedCount} atualizado(s).`);
-      }
-    } catch (err) {
-      const msg = err?.message || 'Erro ao sincronizar eventos do Google Agenda.';
-      setGcalError(msg);
-      if (err?.isAuthError) {
-        gcalTokenRef.current = null;
-        setGcalToken(null);
-      }
-      if (!silent || err?.isAuthError) {
-        triggerToast(msg, 'error');
-      }
-    } finally {
-      gcalSyncingRef.current = false;
-      if (!silent) setGcalLoading(false);
-    }
-  };
-
-  // Sincronização automática contínua com Google Agenda enquanto conectado
-  useEffect(() => {
-    if (!gcalToken) return undefined;
-    handleSyncGoogleCalendar(gcalToken, { silent: true });
-
-    const intervalId = setInterval(() => {
-      if (gcalTokenRef.current) {
-        handleSyncGoogleCalendar(gcalTokenRef.current, { silent: true });
-      }
-    }, 60000);
-
-    const onWindowFocus = () => {
-      if (gcalTokenRef.current) {
-        handleSyncGoogleCalendar(gcalTokenRef.current, { silent: true });
-      }
-    };
-    window.addEventListener('focus', onWindowFocus);
-
-    return () => {
-      clearInterval(intervalId);
-      window.removeEventListener('focus', onWindowFocus);
-    };
-  }, [gcalToken]);
-
-  useEffect(() => {
-    if (gcalTokenRef.current && activeTab === 'agenda') {
-      handleSyncGoogleCalendar(gcalTokenRef.current, { silent: true });
-    }
-  }, [activeTab]);
 
   // ============================================================================
   // 3. FECHAMENTO DE ORÇAMENTO COM VALOR DIGITADO & CUSTOS FIXOS
@@ -1545,22 +1627,36 @@ export default function App() {
       })
     );
 
+    if (cloudContext) {
+      runCloudTask(
+        fsUpdateBudgetStatus(
+          cloudContext.clinicId,
+          patientId,
+          budget.id,
+          newStatus,
+          finalClosed,
+          computedDiscount
+        )
+      );
+    }
+
     if (newStatus === 'Fechado' && !wasAlreadyClosed) {
       const today = getTodayIso();
-      setTransactions((prev) => [
-        {
-          id: `tr-bud-${Date.now()}`,
-          date: today,
-          monthKey: today.slice(0, 7),
-          description: `Orçamento Fechado: ${budget.title} - ${selectedPatient?.name || ''}`,
-          category: 'Orçamento Fechado',
-          type: 'income',
-          amount: finalClosed,
-          status: 'Pago',
-          method: 'PIX / Cartão'
-        },
-        ...prev
-      ]);
+      const closedTx = {
+        id: `tr-bud-${Date.now()}`,
+        date: today,
+        monthKey: today.slice(0, 7),
+        description: `Orçamento Fechado: ${budget.title} - ${selectedPatient?.name || ''}`,
+        category: 'Orçamento Fechado',
+        type: 'income',
+        amount: finalClosed,
+        status: 'Pago',
+        method: 'PIX / Cartão'
+      };
+      setTransactions((prev) => [closedTx, ...prev]);
+      if (cloudContext) {
+        runCloudTask(fsCreateTransaction(cloudContext.clinicId, cloudContext.uid, closedTx));
+      }
       triggerToast(`Orçamento marcado como FECHADO por ${formatBRL(finalClosed)} e lançado no caixa!`);
     } else {
       triggerToast(`Status do orçamento alterado para "${newStatus}".`);
@@ -1574,32 +1670,39 @@ export default function App() {
     [fixedCosts]
   );
 
-  const handleUpdateFixedCostAmount = (id, rawVal) => {
+  const handleUpdateFixedCostAmount = (id, rawVal, persist = true) => {
     const num = Math.max(0, parseFloat(String(rawVal).replace(',', '.')) || 0);
     setFixedCosts((prev) =>
       prev.map((fc) => (fc.id === id ? { ...fc, amount: num } : fc))
     );
+    if (persist && cloudContext) {
+      runCloudTask(fsUpdateFixedCostAmount(cloudContext.clinicId, id, num));
+    }
   };
 
   const handleAddFixedCost = (e) => {
     e.preventDefault();
     if (!newFixedCostForm.name.trim()) return;
     const amt = Math.max(0, parseFloat(String(newFixedCostForm.amount).replace(',', '.')) || 0);
-    setFixedCosts((prev) => [
-      ...prev,
-      {
-        id: `fc-${Date.now()}`,
-        name: newFixedCostForm.name.trim(),
-        category: newFixedCostForm.category || 'Outros',
-        amount: amt
-      }
-    ]);
+    const createdCost = {
+      id: `fc-${Date.now()}`,
+      name: newFixedCostForm.name.trim(),
+      category: newFixedCostForm.category || 'Outros',
+      amount: amt
+    };
+    setFixedCosts((prev) => [...prev, createdCost]);
+    if (cloudContext) {
+      runCloudTask(fsCreateFixedCost(cloudContext.clinicId, cloudContext.uid, createdCost));
+    }
     setNewFixedCostForm({ name: '', category: 'Outros', amount: '' });
     triggerToast('Custo fixo adicionado à estrutura mensal!');
   };
 
   const handleDeleteFixedCost = (id) => {
     setFixedCosts((prev) => prev.filter((fc) => fc.id !== id));
+    if (cloudContext) {
+      runCloudTask(fsDeleteFixedCost(cloudContext.clinicId, id));
+    }
     triggerToast('Custo fixo removido.', 'info');
   };
 
@@ -1618,6 +1721,9 @@ export default function App() {
     }));
 
     setTransactions((prev) => [...newEntries, ...prev]);
+    if (cloudContext && newEntries.length > 0) {
+      runCloudTask(fsCreateTransactionsBatch(cloudContext.clinicId, cloudContext.uid, newEntries));
+    }
     triggerToast(
       `Custos fixos mensais (${formatBRL(totalMonthlyFixedCosts)}) lançados no fluxo de caixa!`
     );
@@ -1671,43 +1777,58 @@ export default function App() {
     setProcedures((prev) =>
       prev.map((p) => (p.id === procId ? { ...p, price: parsed } : p))
     );
+    if (cloudContext) {
+      runCloudTask(fsUpdateProcedure(cloudContext.clinicId, procId, { price: parsed }));
+    }
     setEditingPriceId(null);
     triggerToast('Preço padrão atualizado com sucesso!');
   };
 
-  const handleSavePatientCustomPrice = (patientId, procedureId, rawVal) => {
+  const handleSavePatientCustomPrice = (patientId, procedureId, rawVal, persist = true) => {
+    const targetPatient = patients.find((pat) => pat.id === patientId);
+    if (!targetPatient) return;
+    const nextCustom = { ...(targetPatient.customPrices || {}) };
+    if (rawVal === '' || rawVal === null) {
+      delete nextCustom[procedureId];
+    } else {
+      const parsed = parseFloat(String(rawVal).replace(',', '.'));
+      if (!isNaN(parsed) && parsed >= 0) {
+        nextCustom[procedureId] = parsed;
+      }
+    }
     setPatients((prev) =>
-      prev.map((pat) => {
-        if (pat.id !== patientId) return pat;
-        const nextCustom = { ...(pat.customPrices || {}) };
-        if (rawVal === '' || rawVal === null) {
-          delete nextCustom[procedureId];
-        } else {
-          const parsed = parseFloat(String(rawVal).replace(',', '.'));
-          if (!isNaN(parsed) && parsed >= 0) {
-            nextCustom[procedureId] = parsed;
-          }
-        }
-        return { ...pat, customPrices: nextCustom };
-      })
+      prev.map((pat) =>
+        pat.id === patientId ? { ...pat, customPrices: nextCustom } : pat
+      )
     );
-    triggerToast('Tabela personalizada do paciente atualizada!');
+    if (persist) {
+      if (cloudContext) {
+        runCloudTask(
+          fsUpdatePatientCustomPrices(cloudContext.clinicId, patientId, nextCustom)
+        );
+      }
+      triggerToast('Tabela personalizada do paciente atualizada!');
+    }
   };
 
   const handleSetToothStatus = (toothNumber, statusKey) => {
     if (!selectedPatient) return;
+    const nextOdonto = { ...(selectedPatient.odontogram || {}) };
+    if (statusKey === 'healthy') {
+      delete nextOdonto[toothNumber];
+    } else {
+      nextOdonto[toothNumber] = statusKey;
+    }
     setPatients((prev) =>
-      prev.map((pat) => {
-        if (pat.id !== selectedPatient.id) return pat;
-        const nextOdonto = { ...(pat.odontogram || {}) };
-        if (statusKey === 'healthy') {
-          delete nextOdonto[toothNumber];
-        } else {
-          nextOdonto[toothNumber] = statusKey;
-        }
-        return { ...pat, odontogram: nextOdonto };
-      })
+      prev.map((pat) =>
+        pat.id === selectedPatient.id ? { ...pat, odontogram: nextOdonto } : pat
+      )
     );
+    if (cloudContext) {
+      runCloudTask(
+        fsUpdatePatientOdontogram(cloudContext.clinicId, selectedPatient.id, nextOdonto)
+      );
+    }
     triggerToast(`Elemento ${toothNumber} marcado como "${TOOTH_STATUS_META[statusKey].label}".`);
   };
 
@@ -1735,6 +1856,9 @@ export default function App() {
       attachments: []
     };
     setPatients((prev) => [newPat, ...prev]);
+    if (cloudContext) {
+      runCloudTask(fsCreatePatient(cloudContext.clinicId, cloudContext.uid, newPat));
+    }
     setSelectedPatientId(newPat.id);
     setShowNewPatientModal(false);
     setNewPatientForm({ name: '', cpf: '', phone: '', birthDate: '1990-01-01', email: '' });
@@ -1786,6 +1910,16 @@ export default function App() {
           : pat
       )
     );
+    if (cloudContext) {
+      runCloudTask(
+        fsCreateBudget(
+          cloudContext.clinicId,
+          cloudContext.uid,
+          selectedPatient.id,
+          createdBudget
+        )
+      );
+    }
     setShowNewBudgetModal(false);
     setNewBudgetTitle('');
     setNewBudgetItems([]);
@@ -1819,6 +1953,16 @@ export default function App() {
           : pat
       )
     );
+    if (cloudContext) {
+      runCloudTask(
+        fsCreateEvolution(
+          cloudContext.clinicId,
+          cloudContext.uid,
+          selectedPatient.id,
+          createdEvo
+        )
+      );
+    }
     setShowNewEvolutionModal(false);
     setNewEvolutionForm({
       date: todayIso,
@@ -1834,8 +1978,11 @@ export default function App() {
     const file = e.target.files?.[0];
     if (!file || !selectedPatient) return;
 
-    const reader = new FileReader();
-    reader.onload = () => {
+    const finalizeAttachment = (dataUrl) => {
+      if (cloudContext && typeof dataUrl === 'string' && dataUrl.length > 840000) {
+        triggerToast('Arquivo muito grande para sincronização em nuvem (limite ~600 KB). Reduza a imagem e tente novamente.', 'error');
+        return;
+      }
       const newAttachment = {
         id: `att-${Date.now()}`,
         name: file.name,
@@ -1843,7 +1990,7 @@ export default function App() {
         date: todayIso,
         size: `${Math.max(1, Math.round(file.size / 1024))} KB`,
         type: file.type || 'image/png',
-        url: reader.result,
+        url: dataUrl,
         notes: attachmentNotesInput.trim() || 'Arquivo anexado ao prontuário digital.'
       };
 
@@ -1854,29 +2001,71 @@ export default function App() {
             : pat
         )
       );
+      if (cloudContext) {
+        runCloudTask(
+          fsCreateAttachment(
+            cloudContext.clinicId,
+            cloudContext.uid,
+            selectedPatient.id,
+            newAttachment
+          )
+        );
+      }
       setAttachmentNotesInput('');
       if (fileInputRef.current) fileInputRef.current.value = '';
       triggerToast(`Arquivo "${file.name}" anexado com sucesso!`);
+    };
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      const rawUrl = String(reader.result || '');
+      if (rawUrl.length > 800000 && file.type.startsWith('image/')) {
+        const img = new Image();
+        img.onload = () => {
+          const maxDim = 1280;
+          const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.round(img.width * scale));
+          canvas.height = Math.max(1, Math.round(img.height * scale));
+          const ctx = canvas.getContext('2d');
+          if (ctx) {
+            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+            finalizeAttachment(canvas.toDataURL('image/jpeg', 0.78));
+          } else {
+            finalizeAttachment(rawUrl);
+          }
+        };
+        img.onerror = () => finalizeAttachment(rawUrl);
+        img.src = rawUrl;
+      } else {
+        finalizeAttachment(rawUrl);
+      }
     };
     reader.readAsDataURL(file);
   };
 
   const handleAdvanceAppointmentStatus = (aptId) => {
+    const target = appointments.find((a) => a.id === aptId);
+    if (!target) return;
+    const idx = STATUS_FLOW.indexOf(target.status);
+    const nextStatus = STATUS_FLOW[(idx + 1) % STATUS_FLOW.length];
+
     setAppointments((prev) =>
-      prev.map((apt) => {
-        if (apt.id !== aptId) return apt;
-        const idx = STATUS_FLOW.indexOf(apt.status);
-        const nextStatus = STATUS_FLOW[(idx + 1) % STATUS_FLOW.length];
-        triggerToast(`Consulta de ${apt.patientName}: ${nextStatus}`);
-        return { ...apt, status: nextStatus };
-      })
+      prev.map((apt) => (apt.id === aptId ? { ...apt, status: nextStatus } : apt))
     );
+    if (cloudContext) {
+      runCloudTask(fsUpdateAppointmentStatus(cloudContext.clinicId, aptId, nextStatus));
+    }
+    triggerToast(`Consulta de ${target.patientName}: ${nextStatus}`);
   };
 
   const handleRescheduleAppointment = (aptId, newTime) => {
     setAppointments((prev) =>
       prev.map((apt) => (apt.id === aptId ? { ...apt, time: newTime } : apt))
     );
+    if (cloudContext) {
+      runCloudTask(fsUpdateAppointmentTime(cloudContext.clinicId, aptId, newTime));
+    }
     triggerToast(`Agendamento reagendado com sucesso para as ${newTime}!`);
   };
 
@@ -1901,6 +2090,9 @@ export default function App() {
     };
 
     setAppointments((prev) => [...prev, created]);
+    if (cloudContext) {
+      runCloudTask(fsCreateAppointment(cloudContext.clinicId, cloudContext.uid, created));
+    }
     setShowNewAptModal(false);
     triggerToast(`Agendamento criado para ${pat.name} às ${created.time}!`);
   };
@@ -1926,6 +2118,9 @@ export default function App() {
     };
 
     setTransactions((prev) => [created, ...prev]);
+    if (cloudContext) {
+      runCloudTask(fsCreateTransaction(cloudContext.clinicId, cloudContext.uid, created));
+    }
     setShowNewTransactionModal(false);
     setNewTransactionForm({
       date: todayIso,
@@ -1955,22 +2150,26 @@ export default function App() {
         price: priceNum
       };
       setProcedures((prev) => [...prev, created]);
+      if (cloudContext) {
+        runCloudTask(fsCreateProcedure(cloudContext.clinicId, cloudContext.uid, created));
+      }
       triggerToast('Novo procedimento adicionado à tabela!');
     } else {
+      const updatedFields = {
+        code: editingProcedureModal.code,
+        name: editingProcedureModal.name.trim(),
+        specialty: editingProcedureModal.specialty,
+        duration: durationNum,
+        price: priceNum
+      };
       setProcedures((prev) =>
-        prev.map((p) =>
-          p.id === editingProcedureModal.id
-            ? {
-                ...p,
-                code: editingProcedureModal.code,
-                name: editingProcedureModal.name.trim(),
-                specialty: editingProcedureModal.specialty,
-                duration: durationNum,
-                price: priceNum
-              }
-            : p
-        )
+        prev.map((p) => (p.id === editingProcedureModal.id ? { ...p, ...updatedFields } : p))
       );
+      if (cloudContext) {
+        runCloudTask(
+          fsUpdateProcedure(cloudContext.clinicId, editingProcedureModal.id, updatedFields)
+        );
+      }
       triggerToast('Procedimento atualizado!');
     }
     setEditingProcedureModal(null);
@@ -2036,15 +2235,6 @@ export default function App() {
     const upcoming = unique.filter((d) => d > todayIso).sort();
     const recentPast = unique.filter((d) => d < todayIso).sort().reverse();
     return [...upcoming.slice(0, 8), ...recentPast.slice(0, 4)];
-  }, [appointments, todayIso]);
-
-  const googleSyncedAppointments = useMemo(() => {
-    const allGcal = appointments
-      .filter((a) => Boolean(a.googleEventId))
-      .sort((a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`));
-    const upcoming = allGcal.filter((a) => a.date >= todayIso);
-    const past = allGcal.filter((a) => a.date < todayIso).reverse();
-    return [...upcoming, ...past];
   }, [appointments, todayIso]);
 
   const filteredTransactions = useMemo(() => {
@@ -2282,6 +2472,46 @@ export default function App() {
               </div>
             </div>
 
+            <button
+              type="button"
+              onClick={handleGoogleLogin}
+              disabled={googleAuthLoading}
+              className="w-full py-3 px-4 min-h-[46px] rounded-xl bg-white hover:bg-[#faf7f7] border border-[var(--border-control)] text-[var(--ink-primary)] font-semibold text-sm flex items-center justify-center gap-2.5 transition-colors cursor-pointer shadow-2xs disabled:opacity-60"
+            >
+              <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z" />
+                <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z" />
+                <path fill="#FBBC05" d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z" />
+                <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z" />
+              </svg>
+              <span>{googleAuthLoading ? 'Conectando...' : 'Entrar com Google'}</span>
+            </button>
+
+            {googleAuthError && (
+              <div className="mt-2.5 p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700 space-y-2">
+                <p className="font-medium">{googleAuthError}</p>
+                {popupBlockedInIframe && typeof window !== 'undefined' && (
+                  <a
+                    href={window.location.href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 font-bold text-[#722637] underline"
+                  >
+                    Abrir em nova aba
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </a>
+                )}
+              </div>
+            )}
+
+            <div className="my-5 flex items-center gap-3">
+              <div className="h-px flex-1 bg-[var(--border-row)]" />
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+                ou código pessoal
+              </span>
+              <div className="h-px flex-1 bg-[var(--border-row)]" />
+            </div>
+
             <form onSubmit={handlePinLogin} className="space-y-4">
               <div>
                 <label className="block text-xs sm:text-[13px] font-semibold text-[var(--ink-primary)] mb-1.5">
@@ -2443,6 +2673,16 @@ export default function App() {
               <p className="text-sm font-display font-bold text-white truncate">{authenticatedUser?.name}</p>
               <p className="text-xs text-[#cbb5b8] truncate">{authenticatedUser?.role}</p>
             </div>
+            {!cloudContext && (
+              <button
+                type="button"
+                onClick={handleGoogleLogin}
+                disabled={googleAuthLoading}
+                className="w-full flex items-center justify-center gap-2 py-2 px-3 min-h-[36px] rounded-lg bg-white text-[#261c1a] hover:bg-[#faf7f7] text-xs font-semibold transition-colors cursor-pointer"
+              >
+                <span>{googleAuthLoading ? 'Conectando...' : 'Conectar conta Google'}</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={handleLogout}
@@ -2616,6 +2856,34 @@ export default function App() {
               patients={patients}
               dentists={dentists}
               preselectedPatientId={preselectedDocPatientId}
+              remoteTemplates={remoteTemplates}
+              remoteClinicName={remoteClinicName}
+              onSaveRemoteTemplate={
+                cloudContext
+                  ? (tpl) =>
+                      runCloudTask(
+                        fsSaveDocumentTemplate(cloudContext.clinicId, cloudContext.uid, tpl)
+                      )
+                  : null
+              }
+              onDeleteRemoteTemplate={
+                cloudContext
+                  ? (tplId) =>
+                      runCloudTask(fsDeleteDocumentTemplate(cloudContext.clinicId, tplId))
+                  : null
+              }
+              onSaveRemoteClinicName={
+                cloudContext
+                  ? (name) =>
+                      runCloudTask(
+                        fsSaveWorkspaceClinicInfo(
+                          cloudContext.clinicId,
+                          name,
+                          CLINIC_INFO.email
+                        )
+                      )
+                  : null
+              }
             />
           )}
           {/* ================================================================
@@ -2789,22 +3057,13 @@ export default function App() {
                         <p className="text-sm font-medium text-[var(--ink-secondary)]">
                           Nenhum agendamento para hoje ({formatDateBR(todayIso)}).
                         </p>
-                        {googleSyncedAppointments.length > 0 ? (
-                          <p className="text-xs text-[var(--ink-muted)]">
-                            Há {googleSyncedAppointments.length} evento(s) sincronizado(s) do Google Agenda em outras datas.
-                          </p>
-                        ) : (
-                          <p className="text-xs text-[var(--ink-muted)]">
-                            Conecte o Google Agenda na aba Agenda para importar seus compromissos automaticamente.
-                          </p>
-                        )}
                         <button
                           type="button"
                           onClick={() => setActiveTab('agenda')}
                           className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#f8eff0] text-[#722637] border border-[#e6cdd0] text-xs font-semibold hover:bg-[#f0dde0] cursor-pointer"
                         >
                           <CalendarIcon className="w-3.5 h-3.5" />
-                          Abrir Agenda & Google Agenda
+                          Abrir Agenda
                         </button>
                       </div>
                     ) : (
@@ -2927,7 +3186,7 @@ export default function App() {
           )}
 
           {/* ================================================================
-              MÓDULO 2: AGENDA INTELIGENTE & GOOGLE AGENDA (SINCRONISMO AUTOMÁTICO)
+              MÓDULO 2: AGENDA INTELIGENTE
           ================================================================ */}
           {activeTab === 'agenda' && (
             <div className="space-y-6">
@@ -2935,7 +3194,7 @@ export default function App() {
                 <div>
                   <h2 className="text-xl sm:text-2xl font-display font-bold text-[var(--ink-primary)]">Agenda Inteligente</h2>
                   <p className="text-xs sm:text-sm text-[var(--ink-secondary)]">
-                    Controle de horários por profissional, sincronização automática completa com Google Agenda e confirmação via WhatsApp.
+                    Controle de horários por profissional, reagendamento rápido e confirmação via WhatsApp.
                   </p>
                 </div>
 
@@ -2971,144 +3230,8 @@ export default function App() {
                 </div>
               </div>
 
-              {/* BARRA DE SINCRONIZAÇÃO AUTOMÁTICA GOOGLE AGENDA (TODOS OS EVENTOS) */}
+              {/* NAVEGAÇÃO RÁPIDA DE DATAS & DIAS COM AGENDAMENTOS */}
               <div className="bg-white p-4 rounded-xl border border-[var(--border-hairline)] shadow-2xs space-y-3">
-                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-                  <div className="space-y-0.5">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-xs font-bold uppercase tracking-wider text-[#722637]">
-                        Google Agenda · Sincronização Automática (Todos os eventos)
-                      </span>
-                      {gcalUser && (
-                        <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-semibold">
-                          Conectado: {gcalUser.email}
-                        </span>
-                      )}
-                      {gcalToken && (
-                        <span className="px-2 py-0.5 rounded-full bg-[#f8eff0] text-[#722637] border border-[#e6cdd0] text-[11px] font-semibold">
-                          Auto-sync ativo {gcalSyncedCount > 0 ? `· ${gcalSyncedCount} evento(s)` : ''}
-                        </span>
-                      )}
-                      {gcalLastSync && (
-                        <span className="text-[11px] text-[var(--ink-muted)] font-mono-tabular">
-                          Atualizado às {gcalLastSync}
-                        </span>
-                      )}
-                    </div>
-                    <p className="text-xs text-[var(--ink-secondary)]">
-                      Ao conectar sua conta Google, todos os compromissos da sua agenda são importados e mantidos sincronizados automaticamente, sem restrição de período.
-                    </p>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    {!gcalToken ? (
-                      <button
-                        type="button"
-                        disabled={gcalLoading}
-                        onClick={handleConnectGoogleCalendar}
-                        className="inline-flex items-center gap-2.5 px-4 py-2.5 min-h-[42px] rounded-xl bg-white hover:bg-[#faf7f7] border border-[var(--border-control)] text-[var(--ink-primary)] text-xs sm:text-sm font-semibold shadow-2xs transition-colors cursor-pointer disabled:opacity-60"
-                      >
-                        <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                          <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17z" />
-                          <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24z" />
-                          <path fill="#FBBC05" d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14z" />
-                          <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96z" />
-                        </svg>
-                        <span>{gcalLoading ? 'Conectando...' : 'Conectar Google Agenda'}</span>
-                      </button>
-                    ) : (
-                      <>
-                        <button
-                          type="button"
-                          disabled={gcalLoading}
-                          onClick={() => handleSyncGoogleCalendar(gcalToken, { silent: false })}
-                          className="inline-flex items-center gap-2 px-4 py-2 min-h-[40px] rounded-xl bg-[#722637] hover:bg-[#5a1d2b] text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
-                        >
-                          <RefreshCw className={`w-3.5 h-3.5 ${gcalLoading ? 'animate-spin' : ''}`} />
-                          {gcalLoading ? 'Sincronizando...' : 'Atualizar Agora'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={handleDisconnectGoogleCalendar}
-                          className="px-3 py-2 min-h-[40px] rounded-xl border border-[var(--border-control)] bg-white hover:bg-rose-50 text-[var(--ink-secondary)] hover:text-rose-700 text-xs font-semibold cursor-pointer"
-                        >
-                          Desconectar
-                        </button>
-                      </>
-                    )}
-                  </div>
-                </div>
-
-                {gcalError && (
-                  <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs text-rose-800">
-                    <div className="flex items-start gap-2">
-                      <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-                      <span>{gcalError}</span>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2 shrink-0">
-                      {gcalPopupBlocked && typeof window !== 'undefined' && (
-                        <a
-                          href={window.location.href}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-rose-100 text-rose-800 border border-rose-300 font-semibold"
-                        >
-                          Abrir em Nova Aba
-                          <ArrowUpRight className="w-3.5 h-3.5" />
-                        </a>
-                      )}
-                      <button
-                        type="button"
-                        disabled={gcalLoading}
-                        onClick={handleConnectGoogleCalendar}
-                        className="px-3 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-800 text-white font-semibold cursor-pointer disabled:opacity-60"
-                      >
-                        Tentar Novamente
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {googleSyncedAppointments.length > 0 && (
-                  <div className="rounded-xl border border-[#e6cdd0] bg-[#fcf8f8] p-3 space-y-2">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-xs font-bold text-[#722637]">
-                        {googleSyncedAppointments.length} compromisso(s) importado(s) do Google Agenda
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setGcalShowList((prev) => !prev)}
-                        className="text-xs font-semibold text-[#722637] hover:underline cursor-pointer"
-                      >
-                        {gcalShowList ? 'Ocultar lista' : 'Ver todos os eventos do Google Agenda'}
-                      </button>
-                    </div>
-                    {gcalShowList && (
-                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-60 overflow-y-auto pt-1">
-                        {googleSyncedAppointments.slice(0, 60).map((ev) => (
-                          <button
-                            key={ev.id}
-                            type="button"
-                            onClick={() => setSelectedDate(ev.date)}
-                            className={`text-left p-2.5 rounded-lg border transition-colors cursor-pointer ${
-                              ev.date === selectedDate
-                                ? 'bg-[#722637] text-white border-[#722637]'
-                                : 'bg-white hover:bg-[#f8eff0] text-[var(--ink-primary)] border-[var(--border-hairline)]'
-                            }`}
-                          >
-                            <div className="flex items-center justify-between gap-2 text-[11px] font-mono-tabular font-bold">
-                              <span>{formatDateBR(ev.date)}</span>
-                              <span>{ev.isAllDay ? 'Dia inteiro' : ev.time}</span>
-                            </div>
-                            <p className="text-xs font-semibold truncate mt-0.5">{ev.patientName}</p>
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* NAVEGAÇÃO RÁPIDA DE DATAS & DIAS COM AGENDAMENTOS */}
                 <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
                   <button
                     type="button"
@@ -3268,11 +3391,6 @@ export default function App() {
                                         <span className="text-xs font-bold font-mono-tabular px-2 py-0.5 rounded bg-[#f8eff0] text-[#722637]">
                                           {apt.isAllDay ? 'Dia inteiro' : `${apt.time} (${apt.duration}m)`}
                                         </span>
-                                        {apt.googleEventId && (
-                                          <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200">
-                                            Google Agenda
-                                          </span>
-                                        )}
                                         <span className="text-xs font-bold text-[var(--ink-primary)] truncate">
                                           {apt.patientName}
                                         </span>
@@ -4234,7 +4352,16 @@ export default function App() {
                                         handleSavePatientCustomPrice(
                                           selectedPatient.id,
                                           proc.id,
-                                          e.target.value
+                                          e.target.value,
+                                          false
+                                        )
+                                      }
+                                      onBlur={(e) =>
+                                        handleSavePatientCustomPrice(
+                                          selectedPatient.id,
+                                          proc.id,
+                                          e.target.value,
+                                          true
                                         )
                                       }
                                       className="w-28 sm:w-32 px-2.5 py-1.5 rounded-lg border border-[var(--border-control)] text-right text-sm font-semibold focus:border-[#722637] outline-none"
@@ -4248,7 +4375,8 @@ export default function App() {
                                           handleSavePatientCustomPrice(
                                             selectedPatient.id,
                                             proc.id,
-                                            null
+                                            null,
+                                            true
                                           )
                                         }
                                         className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#f8eff0] text-[#722637] text-xs font-semibold hover:bg-rose-100 hover:text-rose-700 cursor-pointer"
@@ -4769,16 +4897,21 @@ export default function App() {
                                 <button
                                   type="button"
                                   onClick={() => {
+                                    const nextStatus = tr.status === 'Pago' ? 'Pendente' : 'Pago';
                                     setTransactions((prev) =>
                                       prev.map((item) =>
-                                        item.id === tr.id
-                                          ? {
-                                              ...item,
-                                              status: item.status === 'Pago' ? 'Pendente' : 'Pago'
-                                            }
-                                          : item
+                                        item.id === tr.id ? { ...item, status: nextStatus } : item
                                       )
                                     );
+                                    if (cloudContext) {
+                                      runCloudTask(
+                                        fsUpdateTransactionStatus(
+                                          cloudContext.clinicId,
+                                          tr.id,
+                                          nextStatus
+                                        )
+                                      );
+                                    }
                                     triggerToast('Status de pagamento atualizado!');
                                   }}
                                   className={`px-2.5 py-1 rounded-full text-xs font-bold cursor-pointer ${
@@ -4840,7 +4973,10 @@ export default function App() {
                                 step="10"
                                 value={fc.amount}
                                 onChange={(e) =>
-                                  handleUpdateFixedCostAmount(fc.id, e.target.value)
+                                  handleUpdateFixedCostAmount(fc.id, e.target.value, false)
+                                }
+                                onBlur={(e) =>
+                                  handleUpdateFixedCostAmount(fc.id, e.target.value, true)
                                 }
                                 className="w-24 sm:w-28 px-2.5 py-1.5 rounded-lg border border-[var(--border-control)] bg-white text-right text-sm font-bold font-mono-tabular text-[var(--ink-primary)] outline-none focus:border-[#722637]"
                               />
@@ -5074,6 +5210,11 @@ export default function App() {
                               }
                               if (confirm(`Deseja excluir o profissional ${item.dentist.name}?`)) {
                                 setDentists((prev) => prev.filter((d) => d.id !== item.dentist.id));
+                                if (cloudContext) {
+                                  runCloudTask(
+                                    fsDeleteDentist(cloudContext.clinicId, item.dentist.id)
+                                  );
+                                }
                                 triggerToast('Profissional removido com sucesso.', 'info');
                               }
                             }}
@@ -5099,7 +5240,10 @@ export default function App() {
                           max="100"
                           value={item.dentist.commissionRate}
                           onChange={(e) =>
-                            handleUpdateDentistRate(item.dentist.id, e.target.value)
+                            handleUpdateDentistRate(item.dentist.id, e.target.value, false)
+                          }
+                          onBlur={(e) =>
+                            handleUpdateDentistRate(item.dentist.id, e.target.value, true)
                           }
                           className="w-20 px-2.5 py-1 rounded-lg border border-[var(--border-control)] bg-white text-right text-sm font-bold font-mono-tabular text-[var(--ink-primary)] outline-none focus:border-[#722637]"
                         />
@@ -5203,7 +5347,7 @@ export default function App() {
                   type="button"
                   onClick={() => {
                     setEditingUserId(null);
-                    setNewUserForm({ name: '', email: '', role: 'Dentista / Médico', modules: ['dashboard', 'agenda', 'patients'] });
+                    setNewUserForm({ name: '', code: '', role: 'Dentista / Médico', modules: ['dashboard', 'agenda', 'patients'] });
                     setShowNewUserModal(true);
                   }}
                   className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[42px] rounded-xl bg-[#722637] hover:bg-[#5a1d2b] text-white text-sm font-semibold shadow-sm self-start cursor-pointer transition-colors"
@@ -5229,7 +5373,9 @@ export default function App() {
                         <tr key={usr.id} className="hover:bg-[var(--bg-subtle)]">
                           <td className="p-4 font-semibold text-[var(--ink-primary)]">
                             <div>{usr.name}</div>
-                            <div className="text-xs text-[var(--ink-muted)] font-normal">{usr.email}</div>
+                            {usr.code && (
+                              <div className="text-[11px] text-[var(--ink-muted)] font-normal">Código de acesso configurado</div>
+                            )}
                           </td>
                           <td className="p-4">
                             <span className="px-2.5 py-1 rounded-full bg-[#f8eff0] text-[#722637] text-xs font-bold whitespace-nowrap">
@@ -5268,7 +5414,7 @@ export default function App() {
                                 setEditingUserId(usr.id);
                                 setNewUserForm({
                                   name: usr.name,
-                                  email: usr.email,
+                                  code: usr.code || '',
                                   role: usr.role,
                                   modules: usr.modules || []
                                 });
@@ -5321,13 +5467,13 @@ export default function App() {
                         />
                       </div>
                       <div>
-                        <label className="block text-xs font-bold text-[var(--ink-secondary)] mb-1">E-mail de Acesso *</label>
+                        <label className="block text-xs font-bold text-[var(--ink-secondary)] mb-1">Código de Acesso (PIN) <span className="font-normal text-[var(--ink-muted)]">(opcional)</span></label>
                         <input
-                          type="email"
-                          required
-                          value={newUserForm.email}
-                          onChange={(e) => setNewUserForm(p => ({ ...p, email: e.target.value }))}
-                          placeholder="carlos@sttudiosorriso.com"
+                          type="password"
+                          inputMode="numeric"
+                          value={newUserForm.code || ''}
+                          onChange={(e) => setNewUserForm(p => ({ ...p, code: e.target.value }))}
+                          placeholder="Defina um código numérico para login"
                           className="w-full px-3.5 py-2.5 rounded-xl border border-[var(--border-control)] text-sm outline-none focus:border-[#722637]"
                         />
                       </div>
@@ -5585,7 +5731,7 @@ export default function App() {
                           2. Resguardo Jurídico em Eventual Exportação
                         </h4>
                         <p className="text-[var(--ink-secondary)] text-xs">
-                          A política padrão do sistema é de <strong>não exportação</strong>. Contudo, caso o usuário autorizado acione ferramentas manuais de extração (download CSV, impressão em papel timbrado ou sincronização de leitura com Google Agenda), a responsabilidade pela guarda, transporte e descarte seguro do arquivo passa integralmente ao operador, isentando a arquitetura do software de vazamentos externos fora do ambiente controlado.
+                          A política padrão do sistema é de <strong>não exportação</strong>. Contudo, caso o usuário autorizado acione ferramentas manuais de extração (download CSV ou impressão em papel timbrado), a responsabilidade pela guarda, transporte e descarte seguro do arquivo passa integralmente ao operador, isentando a arquitetura do software de vazamentos externos fora do ambiente controlado.
                         </p>
                       </div>
                     </div>
@@ -5644,9 +5790,9 @@ export default function App() {
                       <div className="w-10 h-10 rounded-xl bg-[#f5efe9] text-[#6f5039] flex items-center justify-center mb-3">
                         <ShieldCheck className="w-5 h-5" />
                       </div>
-                      <h4 className="font-bold text-[var(--ink-primary)] text-sm">Sessão Isolada & Tokens em Memória</h4>
+                      <h4 className="font-bold text-[var(--ink-primary)] text-sm">Sessão Isolada & Controle Local</h4>
                       <p className="text-xs text-[var(--ink-secondary)] leading-relaxed">
-                        Credenciais do Google Agenda permanecem exclusivamente em memória volátil e o bloqueio imediato encerra a sessão em um clique.
+                        A sessão autenticada fica isolada no navegador autorizado e o bloqueio imediato encerra o acesso em um clique.
                       </p>
                     </div>
 
@@ -6617,19 +6763,26 @@ export default function App() {
                 }
                 const rate = Math.max(0, Math.min(100, Number(professionalForm.commissionRate) || 0));
                 if (editingProfessionalId) {
+                  const updatedDentist = {
+                    name: professionalForm.name.trim(),
+                    cro: professionalForm.cro.trim() || 'CRO-BA 00.000',
+                    specialty: professionalForm.specialty.trim() || 'Clínica Geral',
+                    commissionRate: rate
+                  };
                   setDentists((prev) =>
                     prev.map((d) =>
-                      d.id === editingProfessionalId
-                        ? {
-                            ...d,
-                            name: professionalForm.name.trim(),
-                            cro: professionalForm.cro.trim() || 'CRO-BA 00.000',
-                            specialty: professionalForm.specialty.trim() || 'Clínica Geral',
-                            commissionRate: rate
-                          }
-                        : d
+                      d.id === editingProfessionalId ? { ...d, ...updatedDentist } : d
                     )
                   );
+                  if (cloudContext) {
+                    runCloudTask(
+                      fsUpdateDentist(
+                        cloudContext.clinicId,
+                        editingProfessionalId,
+                        updatedDentist
+                      )
+                    );
+                  }
                   triggerToast('Profissional atualizado com sucesso!');
                 } else {
                   const newDentist = {
@@ -6641,6 +6794,11 @@ export default function App() {
                     commissionRate: rate
                   };
                   setDentists((prev) => [...prev, newDentist]);
+                  if (cloudContext) {
+                    runCloudTask(
+                      fsCreateDentist(cloudContext.clinicId, cloudContext.uid, newDentist)
+                    );
+                  }
                   triggerToast(`Profissional ${newDentist.name} cadastrado com sucesso!`);
                 }
                 setShowProfessionalModal(false);

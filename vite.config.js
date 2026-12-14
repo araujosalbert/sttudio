@@ -16,6 +16,7 @@ export default defineConfig({
       'lucide-react',
       'firebase/app',
       'firebase/auth',
+      'firebase/firestore',
     ],
   },
   server: {

@@ -1,6 +1,6 @@
-export const SYSTEM_VERSION = 'v2.1.0';
+export const SYSTEM_VERSION = 'v2.2.0';
 export const SYSTEM_BRANCH = 'main';
-export const SYSTEM_BUILD_DATE = '13/12/2026';
+export const SYSTEM_BUILD_DATE = '14/12/2026';
 
 export const CLINIC_INFO = {
   name: 'Sttudio Sorriso',
@@ -18,6 +18,16 @@ export const CLINIC_INFO = {
 };
 
 export const SYSTEM_CHANGELOG = [
+  {
+    version: 'v2.2.0',
+    date: '14/12/2026',
+    branch: 'main',
+    title: 'Agenda Clínica Local Simplificada & Remoção do Google Agenda',
+    changes: [
+      'Remoção completa da conexão e sincronização com o Google Agenda para operação 100% local e independente',
+      'Navegação rápida de datas na Agenda Inteligente com suporte dinâmico a todos os horários de atendimento'
+    ]
+  },
   {
     version: 'v2.1.0',
     date: '13/12/2026',
