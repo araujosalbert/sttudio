@@ -69,7 +69,8 @@ import {
   initGoogleCalendarAuth,
   signInGoogleCalendar,
   signOutGoogleCalendar,
-  fetchAllGoogleCalendarEvents
+  fetchAllGoogleCalendarEvents,
+  parseGoogleEventDateTime
 } from './utils/googleCalendar.js';
 
 
@@ -772,7 +773,12 @@ export default function App() {
   const [gcalLoading, setGcalLoading] = useState(false);
   const [gcalLastSync, setGcalLastSync] = useState(null);
   const [gcalSyncedCount, setGcalSyncedCount] = useState(0);
+  const [gcalError, setGcalError] = useState(null);
+  const [gcalShowList, setGcalShowList] = useState(false);
   const gcalSyncingRef = useRef(false);
+  const gcalTokenRef = useRef(null);
+  const patientsRef = useRef(initial.patients);
+  const dentistsRef = useRef(initial.dentists);
 
   // Estados de Pacientes & Prontuário
   const [selectedPatientId, setSelectedPatientId] = useState(initial.patients[0]?.id || null);
@@ -884,6 +890,18 @@ export default function App() {
       console.warn('Espaço no localStorage próximo do limite.', e);
     }
   }, [procedures, patients, appointments, transactions, dentists, fixedCosts, paidCommissions, users]);
+
+  useEffect(() => {
+    gcalTokenRef.current = gcalToken;
+  }, [gcalToken]);
+
+  useEffect(() => {
+    patientsRef.current = patients;
+  }, [patients]);
+
+  useEffect(() => {
+    dentistsRef.current = dentists;
+  }, [dentists]);
 
   useEffect(() => {
     const unsub = initGoogleCalendarAuth(
@@ -1301,14 +1319,18 @@ export default function App() {
 
   const handleConnectGoogleCalendar = async () => {
     setGcalLoading(true);
+    setGcalError(null);
     try {
       const { user, accessToken } = await signInGoogleCalendar();
+      gcalTokenRef.current = accessToken;
       setGcalUser(user);
       setGcalToken(accessToken);
       triggerToast(`Google Agenda conectado: ${user?.email || 'Conta Google'}`);
       await handleSyncGoogleCalendar(accessToken, { silent: false });
     } catch (err) {
-      triggerToast(err?.message || 'Não foi possível conectar ao Google Agenda.', 'error');
+      const msg = err?.message || 'Não foi possível conectar ao Google Agenda.';
+      setGcalError(msg);
+      triggerToast(msg, 'error');
     } finally {
       setGcalLoading(false);
     }
@@ -1318,69 +1340,65 @@ export default function App() {
     try {
       await signOutGoogleCalendar();
     } catch (e) {}
+    gcalTokenRef.current = null;
     setGcalUser(null);
     setGcalToken(null);
     setGcalSyncedCount(0);
+    setGcalLastSync(null);
+    setGcalError(null);
+    setGcalShowList(false);
     triggerToast('Conta Google desconectada da agenda.', 'info');
   };
 
   const handleSyncGoogleCalendar = async (overrideToken, { silent = false } = {}) => {
-    const activeToken = overrideToken || gcalToken;
+    const activeToken = overrideToken || gcalTokenRef.current;
     if (!activeToken || gcalSyncingRef.current) return;
     gcalSyncingRef.current = true;
+    setGcalError(null);
     if (!silent) setGcalLoading(true);
     try {
-      const items = await fetchAllGoogleCalendarEvents(activeToken);
-      const defaultDentistId = dentists[0]?.id || 'dent-1';
+      const { items, isComplete } = await fetchAllGoogleCalendarEvents(activeToken);
+      const currentDentists = dentistsRef.current || [];
+      const currentPatients = patientsRef.current || [];
+      const defaultDentistId = currentDentists[0]?.id || 'dent-1';
 
       let addedCount = 0;
       let updatedCount = 0;
       let totalActiveGoogleEvents = 0;
 
+      const parsedEvents = [];
+      items.forEach((ev) => {
+        if (!ev?.id || ev.status === 'cancelled') return;
+        const parsedDt = parseGoogleEventDateTime(ev);
+        if (!parsedDt?.date) return;
+
+        totalActiveGoogleEvents += 1;
+        const rawSummary = (ev.summary || 'Compromisso Google Agenda').trim();
+        const matchedPatient = currentPatients.find((p) => {
+          const firstWord = (p.name || '').trim().toLowerCase().split(/\s+/)[0];
+          return firstWord && firstWord.length >= 3 && rawSummary.toLowerCase().includes(firstWord);
+        });
+
+        parsedEvents.push({
+          id: `apt-gcal-${ev.id}`,
+          googleEventId: ev.id,
+          date: parsedDt.date,
+          time: parsedDt.time,
+          duration: parsedDt.duration,
+          isAllDay: parsedDt.isAllDay,
+          patientId: matchedPatient?.id || '',
+          patientName: matchedPatient?.name || rawSummary,
+          dentistId: defaultDentistId,
+          procedureId: '',
+          procedureName: matchedPatient ? rawSummary : 'Evento (Google Agenda)',
+          status: 'Confirmado',
+          notes: ev.description || 'Sincronizado automaticamente do Google Agenda'
+        });
+      });
+
       setAppointments((prev) => {
         const nextByGoogleId = new Map();
-        const cancelledGoogleIds = new Set();
-
-        items.forEach((ev) => {
-          if (!ev.id) return;
-          if (ev.status === 'cancelled') {
-            cancelledGoogleIds.add(ev.id);
-            return;
-          }
-          const startIso = ev.start?.dateTime || ev.start?.date || '';
-          const datePart = startIso.slice(0, 10);
-          if (!datePart) return;
-
-          totalActiveGoogleEvents += 1;
-          const timePart = ev.start?.dateTime ? startIso.slice(11, 16) : '08:00';
-          let durationMins = 45;
-          if (ev.start?.dateTime && ev.end?.dateTime) {
-            const diff = Math.round(
-              (new Date(ev.end.dateTime).getTime() - new Date(ev.start.dateTime).getTime()) / 60000
-            );
-            if (diff > 0 && diff <= 480) durationMins = diff;
-          }
-
-          const rawSummary = (ev.summary || 'Agendamento Google Agenda').trim();
-          const matchedPatient = patients.find((p) =>
-            rawSummary.toLowerCase().includes(p.name.toLowerCase().split(' ')[0])
-          );
-
-          nextByGoogleId.set(ev.id, {
-            id: `apt-gcal-${ev.id}`,
-            googleEventId: ev.id,
-            date: datePart,
-            time: timePart,
-            duration: durationMins,
-            patientId: matchedPatient?.id || '',
-            patientName: matchedPatient?.name || rawSummary,
-            dentistId: defaultDentistId,
-            procedureId: '',
-            procedureName: matchedPatient ? rawSummary : 'Consulta (Google Agenda)',
-            status: 'Confirmado',
-            notes: ev.description || 'Sincronizado automaticamente do Google Agenda'
-          });
-        });
+        parsedEvents.forEach((item) => nextByGoogleId.set(item.googleEventId, item));
 
         const updatedExisting = [];
         const seenGoogleIds = new Set();
@@ -1390,9 +1408,6 @@ export default function App() {
             updatedExisting.push(apt);
             return;
           }
-          if (cancelledGoogleIds.has(apt.googleEventId)) {
-            return;
-          }
           const remote = nextByGoogleId.get(apt.googleEventId);
           if (remote) {
             seenGoogleIds.add(apt.googleEventId);
@@ -1400,6 +1415,7 @@ export default function App() {
               apt.date !== remote.date ||
               apt.time !== remote.time ||
               apt.duration !== remote.duration ||
+              Boolean(apt.isAllDay) !== Boolean(remote.isAllDay) ||
               apt.patientName !== remote.patientName ||
               apt.procedureName !== remote.procedureName ||
               apt.notes !== remote.notes;
@@ -1409,7 +1425,7 @@ export default function App() {
               ...remote,
               status: apt.status || remote.status
             });
-          } else {
+          } else if (!isComplete) {
             updatedExisting.push(apt);
           }
         });
@@ -1427,6 +1443,9 @@ export default function App() {
 
       setGcalSyncedCount(totalActiveGoogleEvents);
       setGcalLastSync(new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }));
+      if (totalActiveGoogleEvents > 0 && !silent) {
+        setGcalShowList(true);
+      }
 
       if (!silent) {
         if (addedCount > 0 || updatedCount > 0) {
@@ -1434,7 +1453,7 @@ export default function App() {
             `Google Agenda sincronizado: ${addedCount} novo(s), ${updatedCount} atualizado(s) (${totalActiveGoogleEvents} evento(s) no total).`
           );
         } else if (totalActiveGoogleEvents === 0) {
-          triggerToast('Nenhum evento encontrado na conta Google Agenda.', 'info');
+          triggerToast('Conectado! Nenhum evento ativo encontrado na agenda principal do Google.', 'info');
         } else {
           triggerToast(`Agenda sincronizada automaticamente (${totalActiveGoogleEvents} evento(s)).`, 'info');
         }
@@ -1442,8 +1461,14 @@ export default function App() {
         triggerToast(`Agenda atualizada automaticamente: +${addedCount} novo(s), ${updatedCount} atualizado(s).`);
       }
     } catch (err) {
-      if (!silent) {
-        triggerToast(err?.message || 'Erro ao sincronizar eventos do Google Agenda.', 'error');
+      const msg = err?.message || 'Erro ao sincronizar eventos do Google Agenda.';
+      setGcalError(msg);
+      if (err?.isAuthError) {
+        gcalTokenRef.current = null;
+        setGcalToken(null);
+      }
+      if (!silent || err?.isAuthError) {
+        triggerToast(msg, 'error');
       }
     } finally {
       gcalSyncingRef.current = false;
@@ -1457,11 +1482,15 @@ export default function App() {
     handleSyncGoogleCalendar(gcalToken, { silent: true });
 
     const intervalId = setInterval(() => {
-      handleSyncGoogleCalendar(gcalToken, { silent: true });
+      if (gcalTokenRef.current) {
+        handleSyncGoogleCalendar(gcalTokenRef.current, { silent: true });
+      }
     }, 60000);
 
     const onWindowFocus = () => {
-      handleSyncGoogleCalendar(gcalToken, { silent: true });
+      if (gcalTokenRef.current) {
+        handleSyncGoogleCalendar(gcalTokenRef.current, { silent: true });
+      }
     };
     window.addEventListener('focus', onWindowFocus);
 
@@ -1472,8 +1501,8 @@ export default function App() {
   }, [gcalToken]);
 
   useEffect(() => {
-    if (gcalToken && activeTab === 'agenda') {
-      handleSyncGoogleCalendar(gcalToken, { silent: true });
+    if (gcalTokenRef.current && activeTab === 'agenda') {
+      handleSyncGoogleCalendar(gcalTokenRef.current, { silent: true });
     }
   }, [activeTab]);
 
@@ -1981,8 +2010,36 @@ export default function App() {
     return appointments
       .filter((apt) => apt.date === selectedDate)
       .filter((apt) => selectedDentistFilter === 'all' || apt.dentistId === selectedDentistFilter)
-      .sort((a, b) => a.time.localeCompare(b.time));
+      .sort((a, b) => (a.time || '').localeCompare(b.time || ''));
   }, [appointments, selectedDate, selectedDentistFilter]);
+
+  const agendaHours = useMemo(() => {
+    const base = ['08:00', '09:00', '10:00', '11:00', '12:00', '13:00', '14:00', '15:00', '16:00', '17:00', '18:00'];
+    const hourSet = new Set(base);
+    filteredAppointments.forEach((apt) => {
+      const hh = (apt.time || '08:00').slice(0, 2);
+      if (/^\d{2}$/.test(hh)) {
+        hourSet.add(`${hh}:00`);
+      }
+    });
+    return Array.from(hourSet).sort();
+  }, [filteredAppointments]);
+
+  const smartQuickDates = useMemo(() => {
+    const unique = Array.from(new Set(appointments.map((a) => a.date).filter(Boolean)));
+    const upcoming = unique.filter((d) => d > todayIso).sort();
+    const recentPast = unique.filter((d) => d < todayIso).sort().reverse();
+    return [...upcoming.slice(0, 8), ...recentPast.slice(0, 4)];
+  }, [appointments, todayIso]);
+
+  const googleSyncedAppointments = useMemo(() => {
+    const allGcal = appointments
+      .filter((a) => Boolean(a.googleEventId))
+      .sort((a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`));
+    const upcoming = allGcal.filter((a) => a.date >= todayIso);
+    const past = allGcal.filter((a) => a.date < todayIso).reverse();
+    return [...upcoming, ...past];
+  }, [appointments, todayIso]);
 
   const filteredTransactions = useMemo(() => {
     return transactions.filter((tr) => {
@@ -2721,52 +2778,77 @@ export default function App() {
                   </div>
 
                   <div className="divide-y divide-[var(--border-row)]">
-                    {appointments
-                      .filter((a) => a.date === todayIso)
-                      .sort((a, b) => a.time.localeCompare(b.time))
-                      .map((apt) => {
-                        const dentist = dentists.find((d) => d.id === apt.dentistId);
-                        return (
-                          <div
-                            key={apt.id}
-                            className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-[var(--bg-subtle)] transition-colors"
-                          >
-                            <div className="flex items-start sm:items-center gap-3.5">
-                              <div className="px-3 py-2 rounded-xl bg-[var(--bg-muted)] border border-[var(--border-hairline)] text-[var(--ink-primary)] font-bold font-mono-tabular text-sm text-center min-w-[68px]">
-                                {apt.time}
-                              </div>
-                              <div>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setSelectedPatientId(apt.patientId);
-                                    setActiveTab('patients');
-                                  }}
-                                  className="font-semibold text-[var(--ink-primary)] hover:text-[var(--accent-amber-ink)] text-left cursor-pointer"
-                                >
-                                  {apt.patientName}
-                                </button>
-                                <p className="text-xs text-[var(--ink-muted)]">
-                                  {apt.procedureName} •{' '}
-                                  <span className="font-medium text-[var(--ink-secondary)]">
-                                    {dentist?.name}
-                                  </span>
-                                </p>
-                              </div>
-                            </div>
-
-                            <button
-                              type="button"
-                              onClick={() => handleAdvanceAppointmentStatus(apt.id)}
-                              className={`px-3 py-1.5 rounded-full text-xs font-semibold border transition-transform active:scale-95 self-start sm:self-center cursor-pointer ${
-                                STATUS_STYLES[apt.status] || STATUS_STYLES.Agendado
-                              }`}
+                    {appointments.filter((a) => a.date === todayIso).length === 0 ? (
+                      <div className="p-6 text-center space-y-2.5">
+                        <p className="text-sm font-medium text-[var(--ink-secondary)]">
+                          Nenhum agendamento para hoje ({formatDateBR(todayIso)}).
+                        </p>
+                        {googleSyncedAppointments.length > 0 ? (
+                          <p className="text-xs text-[var(--ink-muted)]">
+                            Há {googleSyncedAppointments.length} evento(s) sincronizado(s) do Google Agenda em outras datas.
+                          </p>
+                        ) : (
+                          <p className="text-xs text-[var(--ink-muted)]">
+                            Conecte o Google Agenda na aba Agenda para importar seus compromissos automaticamente.
+                          </p>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab('agenda')}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#f8eff0] text-[#722637] border border-[#e6cdd0] text-xs font-semibold hover:bg-[#f0dde0] cursor-pointer"
+                        >
+                          <CalendarIcon className="w-3.5 h-3.5" />
+                          Abrir Agenda & Google Agenda
+                        </button>
+                      </div>
+                    ) : (
+                      appointments
+                        .filter((a) => a.date === todayIso)
+                        .sort((a, b) => (a.time || '').localeCompare(b.time || ''))
+                        .map((apt) => {
+                          const dentist = dentists.find((d) => d.id === apt.dentistId);
+                          return (
+                            <div
+                              key={apt.id}
+                              className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-[var(--bg-subtle)] transition-colors"
                             >
-                              {apt.status}
-                            </button>
-                          </div>
-                        );
-                      })}
+                              <div className="flex items-start sm:items-center gap-3.5">
+                                <div className="px-3 py-2 rounded-xl bg-[var(--bg-muted)] border border-[var(--border-hairline)] text-[var(--ink-primary)] font-bold font-mono-tabular text-sm text-center min-w-[68px]">
+                                  {apt.isAllDay ? 'Dia' : apt.time}
+                                </div>
+                                <div>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (apt.patientId) setSelectedPatientId(apt.patientId);
+                                      setActiveTab('patients');
+                                    }}
+                                    className="font-semibold text-[var(--ink-primary)] hover:text-[var(--accent-amber-ink)] text-left cursor-pointer"
+                                  >
+                                    {apt.patientName}
+                                  </button>
+                                  <p className="text-xs text-[var(--ink-muted)]">
+                                    {apt.procedureName} •{' '}
+                                    <span className="font-medium text-[var(--ink-secondary)]">
+                                      {dentist?.name}
+                                    </span>
+                                  </p>
+                                </div>
+                              </div>
+
+                              <button
+                                type="button"
+                                onClick={() => handleAdvanceAppointmentStatus(apt.id)}
+                                className={`px-3 py-1.5 rounded-full text-xs font-semibold border transition-transform active:scale-95 self-start sm:self-center cursor-pointer ${
+                                  STATUS_STYLES[apt.status] || STATUS_STYLES.Agendado
+                                }`}
+                              >
+                                {apt.status}
+                              </button>
+                            </div>
+                          );
+                        })
+                    )}
                   </div>
                 </div>
 
@@ -2951,6 +3033,62 @@ export default function App() {
                   </div>
                 </div>
 
+                {gcalError && (
+                  <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-rose-800">
+                    <div className="flex items-start gap-2">
+                      <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                      <span>{gcalError}</span>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={gcalLoading}
+                      onClick={handleConnectGoogleCalendar}
+                      className="shrink-0 px-3 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-800 text-white font-semibold cursor-pointer disabled:opacity-60"
+                    >
+                      Reconectar Google
+                    </button>
+                  </div>
+                )}
+
+                {googleSyncedAppointments.length > 0 && (
+                  <div className="rounded-xl border border-[#e6cdd0] bg-[#fcf8f8] p-3 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-[#722637]">
+                        {googleSyncedAppointments.length} compromisso(s) importado(s) do Google Agenda
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setGcalShowList((prev) => !prev)}
+                        className="text-xs font-semibold text-[#722637] hover:underline cursor-pointer"
+                      >
+                        {gcalShowList ? 'Ocultar lista' : 'Ver todos os eventos do Google Agenda'}
+                      </button>
+                    </div>
+                    {gcalShowList && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-60 overflow-y-auto pt-1">
+                        {googleSyncedAppointments.slice(0, 60).map((ev) => (
+                          <button
+                            key={ev.id}
+                            type="button"
+                            onClick={() => setSelectedDate(ev.date)}
+                            className={`text-left p-2.5 rounded-lg border transition-colors cursor-pointer ${
+                              ev.date === selectedDate
+                                ? 'bg-[#722637] text-white border-[#722637]'
+                                : 'bg-white hover:bg-[#f8eff0] text-[var(--ink-primary)] border-[var(--border-hairline)]'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2 text-[11px] font-mono-tabular font-bold">
+                              <span>{formatDateBR(ev.date)}</span>
+                              <span>{ev.isAllDay ? 'Dia inteiro' : ev.time}</span>
+                            </div>
+                            <p className="text-xs font-semibold truncate mt-0.5">{ev.patientName}</p>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {/* NAVEGAÇÃO RÁPIDA DE DATAS & DIAS COM AGENDAMENTOS */}
                 <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
                   <button
@@ -2981,35 +3119,31 @@ export default function App() {
                     <ChevronRight className="w-3.5 h-3.5" />
                   </button>
 
-                  {Array.from(new Set(appointments.map((a) => a.date).filter(Boolean)))
-                    .sort()
-                    .filter((d) => d !== todayIso)
-                    .slice(0, 12)
-                    .map((iso) => {
-                      const countDay = appointments.filter((a) => a.date === iso).length;
-                      const activeDay = selectedDate === iso;
-                      return (
-                        <button
-                          key={iso}
-                          type="button"
-                          onClick={() => setSelectedDate(iso)}
-                          className={`shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] rounded-xl text-xs font-semibold border transition-all cursor-pointer font-mono-tabular ${
-                            activeDay
-                              ? 'bg-[#261c1a] text-white border-[#261c1a]'
-                              : 'bg-[var(--bg-subtle)] text-[var(--ink-secondary)] border-[var(--border-hairline)] hover:bg-[var(--bg-muted)]'
+                  {smartQuickDates.map((iso) => {
+                    const countDay = appointments.filter((a) => a.date === iso).length;
+                    const activeDay = selectedDate === iso;
+                    return (
+                      <button
+                        key={iso}
+                        type="button"
+                        onClick={() => setSelectedDate(iso)}
+                        className={`shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] rounded-xl text-xs font-semibold border transition-all cursor-pointer font-mono-tabular ${
+                          activeDay
+                            ? 'bg-[#261c1a] text-white border-[#261c1a]'
+                            : 'bg-[var(--bg-subtle)] text-[var(--ink-secondary)] border-[var(--border-hairline)] hover:bg-[var(--bg-muted)]'
+                        }`}
+                      >
+                        <span>{formatDateBR(iso)}</span>
+                        <span
+                          className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
+                            activeDay ? 'bg-[#722637] text-white' : 'bg-[#e6cdd0] text-[#722637]'
                           }`}
                         >
-                          <span>{formatDateBR(iso).slice(0, 5)}</span>
-                          <span
-                            className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
-                              activeDay ? 'bg-[#722637] text-white' : 'bg-[#e6cdd0] text-[#722637]'
-                            }`}
-                          >
-                            {countDay}
-                          </span>
-                        </button>
-                      );
-                    })}
+                          {countDay}
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -3072,8 +3206,11 @@ export default function App() {
 
                 <div className="bg-white rounded-xl border border-[var(--border-hairline)] shadow-2xs overflow-hidden">
                   <div className="divide-y divide-[var(--border-row)]">
-                    {['08:00', '09:00', '10:00', '11:00', '12:00', '13:00', '14:00', '15:00', '16:00', '17:00', '18:00'].map((hour) => {
-                      const hourApts = filteredAppointments.filter((a) => (a.time || '').startsWith(hour.slice(0, 2)));
+                    {agendaHours.map((hour) => {
+                      const hourPrefix = hour.slice(0, 2);
+                      const hourApts = filteredAppointments.filter(
+                        (a) => (a.time || '08:00').slice(0, 2) === hourPrefix
+                      );
 
                       return (
                         <div
@@ -3110,8 +3247,13 @@ export default function App() {
                                     <div className="space-y-0.5 min-w-0">
                                       <div className="flex flex-wrap items-center gap-2">
                                         <span className="text-xs font-bold font-mono-tabular px-2 py-0.5 rounded bg-[#f8eff0] text-[#722637]">
-                                          {apt.time} ({apt.duration}m)
+                                          {apt.isAllDay ? 'Dia inteiro' : `${apt.time} (${apt.duration}m)`}
                                         </span>
+                                        {apt.googleEventId && (
+                                          <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200">
+                                            Google Agenda
+                                          </span>
+                                        )}
                                         <span className="text-xs font-bold text-[var(--ink-primary)] truncate">
                                           {apt.patientName}
                                         </span>
