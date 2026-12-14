@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import ClinicOperations from './ClinicOperations.jsx';
 import SignaturePadCanvas from './modules/patients/SignaturePadCanvas.jsx';
+import PatientSearchSelect from './components/PatientSearchSelect.jsx';
+import { matchesPatientByNameOrCpf } from './utils/patientSearch.js';
 import {
   LayoutDashboard,
   Calendar as CalendarIcon,
@@ -1413,16 +1415,12 @@ export default function App() {
   // ============================================================================
 
   const globalSearchResults = useMemo(() => {
-    const q = globalSearch.trim().toLowerCase();
-    if (!q) return { patients: [], procedures: [] };
+    const trimmed = globalSearch.trim();
+    if (!trimmed) return { patients: [], procedures: [] };
+    const q = trimmed.toLowerCase();
     return {
       patients: patients
-        .filter(
-          (p) =>
-            p.name.toLowerCase().includes(q) ||
-            (p.cpf && p.cpf.includes(q)) ||
-            (p.phone && p.phone.includes(q))
-        )
+        .filter((p) => matchesPatientByNameOrCpf(p, trimmed))
         .slice(0, 5),
       procedures: procedures
         .filter(
@@ -2488,16 +2486,8 @@ export default function App() {
   }, [procedures, specialtyFilter, procedureSearch]);
 
   const filteredPatientsList = useMemo(() => {
-    const q = patientListSearch.trim().toLowerCase();
-    if (!q) return patients;
-    const cleanQ = q.replace(/\D/g, '');
-    return patients.filter((p) => {
-      const nameMatch = p.name.toLowerCase().includes(q);
-      const cpfRawMatch = p.cpf && p.cpf.toLowerCase().includes(q);
-      const cpfCleanMatch = cleanQ.length > 0 && p.cpf && p.cpf.replace(/\D/g, '').includes(cleanQ);
-      const phoneMatch = p.phone && p.phone.includes(q);
-      return nameMatch || cpfRawMatch || cpfCleanMatch || phoneMatch;
-    });
+    if (!patientListSearch.trim()) return patients;
+    return patients.filter((p) => matchesPatientByNameOrCpf(p, patientListSearch));
   }, [patients, patientListSearch]);
 
   // ============================================================================
@@ -2961,7 +2951,7 @@ export default function App() {
                 type="text"
                 value={globalSearch}
                 onChange={(e) => setGlobalSearch(e.target.value)}
-                placeholder="Buscar paciente ou procedimento..."
+                placeholder="Buscar paciente (nome ou CPF) ou procedimento..."
                 className="w-full pl-9 pr-8 py-2 min-h-[40px] rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-control)] focus:bg-white focus:border-[var(--accent-wine)] focus:ring-1 focus:ring-[#722637]/15 text-sm outline-none transition-all text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
               />
               {globalSearch && (
@@ -3730,7 +3720,10 @@ export default function App() {
                             <p className={`font-semibold text-sm truncate ${isSelected ? 'text-[#722637]' : 'text-[var(--ink-primary)]'}`}>
                               {pat.name}
                             </p>
-                            <p className="text-xs text-[var(--ink-muted)] font-mono-tabular mt-0.5">{pat.phone}</p>
+                            <p className="text-xs text-[var(--ink-muted)] font-mono-tabular mt-0.5 truncate">
+                              {pat.phone}
+                              {pat.cpf ? ` • CPF: ${pat.cpf}` : ''}
+                            </p>
                             {pat.alerts?.length > 0 && (
                               <span className="inline-flex items-center gap-1 mt-1.5 px-2 py-0.5 rounded-md bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-bold">
                                 <AlertTriangle className="w-3 h-3" />
@@ -6802,18 +6795,15 @@ export default function App() {
 
             <div className="space-y-3">
               <div>
-                <label className="block text-xs font-bold text-[var(--ink-secondary)] mb-1">Paciente</label>
-                <select
+                <label className="block text-xs font-bold text-[var(--ink-secondary)] mb-1">Paciente (Nome ou CPF)</label>
+                <PatientSearchSelect
+                  patients={patients}
                   value={newAptForm.patientId}
-                  onChange={(e) => setNewAptForm((p) => ({ ...p, patientId: e.target.value }))}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-[var(--border-control)] text-sm bg-white outline-none focus:border-[#722637]"
-                >
-                  {patients.map((pat) => (
-                    <option key={pat.id} value={pat.id}>
-                      {pat.name}
-                    </option>
-                  ))}
-                </select>
+                  onChange={(nextId) => setNewAptForm((p) => ({ ...p, patientId: nextId }))}
+                  allowEmpty={false}
+                  placeholder="Buscar paciente por nome ou CPF..."
+                  inputSize="md"
+                />
               </div>
 
               <div>

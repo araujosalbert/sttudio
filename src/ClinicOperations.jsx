@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Panel from './modules/clinic-operations/components/Panel.jsx';
 import SignaturePadCanvas from './modules/patients/SignaturePadCanvas.jsx';
+import PatientSearchSelect from './components/PatientSearchSelect.jsx';
 import { readOperationsState, saveOperationsState, formatTodayPtBr } from './modules/clinic-operations/utils.js';
 import { openLetterheadDocument, openExternalLinkSafe, escapeHtml } from './utils/letterheadPrint.js';
 import { CLINIC_INFO } from './constants/versioning.js';
@@ -677,25 +678,23 @@ export default function ClinicOperations({
                   />
                 </label>
 
-                <label className="text-xs font-semibold text-[var(--ink-secondary)]">
-                  Paciente Cadastrado
-                  <select
+                <div className="text-xs font-semibold text-[var(--ink-secondary)]">
+                  <span>Paciente Cadastrado (Nome ou CPF)</span>
+                  <PatientSearchSelect
+                    className="mt-1 font-normal"
+                    patients={patients}
                     value={selectedPatientId}
-                    onChange={(e) => {
-                      setSelectedPatientId(e.target.value);
+                    onChange={(nextId) => {
+                      setSelectedPatientId(nextId);
                       setCustomPatientName('');
                       setCustomPatientCpf('');
                     }}
-                    className="mt-1 w-full rounded-lg border border-[var(--border-control)] bg-white px-3 py-2 text-xs outline-none focus:border-[#722637]"
-                  >
-                    <option value="">Sem vínculo / digitar manual</option>
-                    {patients.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                    allowEmpty
+                    emptyLabel="Sem vínculo / digitar manual"
+                    placeholder="Buscar por nome ou CPF..."
+                    inputSize="sm"
+                  />
+                </div>
 
                 <label className="text-xs font-semibold text-[var(--ink-secondary)]">
                   Nome do Paciente (opcional)
@@ -1006,25 +1005,22 @@ export default function ClinicOperations({
       {section === 'whatsapp' && (
         <Panel title="Central de comunicação WhatsApp" subtitle="Prepare mensagens e abra uma conversa com o paciente" icon={MessageCircle}>
           <div className="grid gap-4 md:grid-cols-2">
-            <label className="text-xs font-semibold text-[var(--ink-secondary)]">
-              Selecionar paciente
-              <select
+            <div className="text-xs font-semibold text-[var(--ink-secondary)]">
+              <span>Selecionar paciente (Nome ou CPF)</span>
+              <PatientSearchSelect
+                className="mt-1 font-normal"
+                patients={patients}
                 value={selectedPatientId}
-                onChange={(e) => {
-                  setSelectedPatientId(e.target.value);
-                  const p = patients.find((x) => x.id === e.target.value);
-                  setWaPhone(p?.phone || '');
+                onChange={(nextId, selectedObj) => {
+                  setSelectedPatientId(nextId);
+                  setWaPhone(selectedObj?.phone || '');
                 }}
-                className="mt-1 w-full rounded-lg border border-[var(--border-control)] bg-white px-3 py-2 text-sm outline-none focus:border-[#722637]"
-              >
-                <option value="">Selecionar paciente</option>
-                {patients.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
-            </label>
+                allowEmpty
+                emptyLabel="Selecionar paciente"
+                placeholder="Buscar por nome ou CPF..."
+                inputSize="md"
+              />
+            </div>
             <label className="text-xs font-semibold text-[var(--ink-secondary)]">
               Telefone com DDD
               <input
