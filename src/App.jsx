@@ -2893,16 +2893,6 @@ export default function App() {
               <p className="text-sm font-display font-bold text-white truncate">{authenticatedUser?.name}</p>
               <p className="text-xs text-[#cbb5b8] truncate">{authenticatedUser?.role}</p>
             </div>
-            {!cloudContext && (
-              <button
-                type="button"
-                onClick={handleGoogleLogin}
-                disabled={googleAuthLoading}
-                className="w-full flex items-center justify-center gap-2 py-2 px-3 min-h-[36px] rounded-lg bg-white text-[#261c1a] hover:bg-[#faf7f7] text-xs font-semibold transition-colors cursor-pointer"
-              >
-                <span>{googleAuthLoading ? 'Conectando...' : 'Conectar conta Google'}</span>
-              </button>
-            )}
             <button
               type="button"
               onClick={handleLogout}
@@ -2913,22 +2903,8 @@ export default function App() {
             </button>
           </div>
 
-          <div className="space-y-2">
+          <div>
             <PWAInstallButton variant="sidebar" />
-            <button
-              type="button"
-              onClick={() => setShowVersionModal(true)}
-              className="w-full p-2.5 rounded-xl bg-[#1b1312]/60 hover:bg-[#1b1312] border border-[#3a2b28] text-[11px] text-[#cbb5b8] flex items-center justify-between transition-colors cursor-pointer"
-              title="Ver histórico de versões e notas de atualização"
-            >
-              <span className="inline-flex items-center gap-1.5 font-semibold text-[#e6cdd0]">
-                <GitBranch className="w-3.5 h-3.5" />
-                {SYSTEM_VERSION}
-              </span>
-              <span className="inline-flex items-center gap-1 text-[10px] font-mono-tabular text-[#cbb5b8]">
-                <History className="w-3 h-3" /> Notas
-              </span>
-            </button>
           </div>
         </div>
       </aside>
@@ -3046,15 +3022,6 @@ export default function App() {
 
           <div className="flex items-center gap-2 shrink-0">
             <PWAInstallButton variant="header" />
-            <button
-              type="button"
-              onClick={() => setShowVersionModal(true)}
-              className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[#f8eff0] border border-[#e6cdd0] text-[var(--accent-wine)] text-xs font-semibold font-mono-tabular cursor-pointer hover:bg-[#f4e4e7]"
-              title="Notas de versão do sistema"
-            >
-              <GitBranch className="w-3.5 h-3.5" />
-              <span>{SYSTEM_VERSION}</span>
-            </button>
             <div className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#faf7f7] border border-[var(--border-control)] text-[var(--ink-secondary)] text-xs font-semibold font-mono-tabular">
               <CalendarIcon className="w-3.5 h-3.5 text-[var(--accent-wine)]" />
               <span>{formatDateBR(todayIso)}</span>
