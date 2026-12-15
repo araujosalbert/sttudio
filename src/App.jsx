@@ -1305,13 +1305,7 @@ export default function App() {
     );)
         );
       } else {
-        runCloudTask(
-          fsUpdateEvolutionSignature(cloudContext.clinicId, patientId, itemId, {
-            signatureDataUrl: dataUrl,
-            signedAt: nowIso,
-            signedBy: signerName
-          })
-        );
+
       }
     }
 
@@ -2563,7 +2557,7 @@ export default function App() {
               patients={patients}
               dentists={dentists}
               preselectedPatientId={preselectedDocPatientId}
-              remoteClinicName={remoteClinicName}            />
+            />
           )}
           {/* ================================================================
               MÓDULO 1: DASHBOARD (VISÃO GERAL)
