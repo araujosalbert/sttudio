@@ -1,25 +1,15 @@
 import React, { Suspense, lazy, useState, useEffect, useMemo, useRef, useCallback } from 'react';
-import { onAuthStateChanged } from 'firebase/auth';
 import SignaturePadCanvas from './modules/patients/SignaturePadCanvas.jsx';
 import PatientSearchSelect from './components/PatientSearchSelect.jsx';
 import { PWAInstallButton } from './components/PWAInstallButton.jsx';
 import { OfflineIndicator } from './components/OfflineIndicator.jsx';
 import { matchesPatientByNameOrCpf } from './utils/patientSearch.js';
-import {
-  auth,
-  testConnection,
-  signInWithGoogleClinic,
-  signOutGoogleClinic,
-  ensureValidFirebaseUser,
-  CLINIC_OWNER_EMAIL
-} from './lib/firebase';
+import { isSupabaseConfigured, CLINIC_OWNER_EMAIL } from './lib/supabase';
 import {
   loadOrInitClinicWorkspace,
-  subscribeClinicCollections,
-  subscribePatientSubcollections,
-  fsMarkAccessCodeUsed,
-  executeQueuedSyncOp
-} from './lib/clinicFirestore';
+  markAccessCodeUsed,
+  executeSupabaseOp
+} from './lib/clinicSupabase';
 import {
   LayoutDashboard,
   Calendar as CalendarIcon,
@@ -63,9 +53,7 @@ import {
   LogOut,
   Key,
   EyeOff,
-  ArrowRight,
-  Cloud,
-  RefreshCw
+  ArrowRight
 } from 'lucide-react';
 import {
   SYSTEM_VERSION,
@@ -320,17 +308,10 @@ export default function App() {
   const [pinError, setPinError] = useState('');
   const [showPin, setShowPin] = useState(false);
 
-  // Estado de Autenticação & Banco Online (Firebase Auth + Firestore)
-  const [firebaseUser, setFirebaseUser] = useState(null);
-  const [authReady, setAuthReady] = useState(false);
-  const [cloudSyncing, setCloudSyncing] = useState(false);
-  const [isCloudSyncActive, setIsCloudSyncActive] = useState(false);
-  const [cloudAuthError, setCloudAuthError] = useState('');
-  const [cloudAuthErrorCode, setCloudAuthErrorCode] = useState('');
+  // Estado de Banco de Dados (Supabase via .env + fallback localStorage)
   const [clinicNameRemote, setClinicNameRemote] = useState(CLINIC_INFO.name);
   const [remoteTemplates, setRemoteTemplates] = useState([]);
   const [accessCodes, setAccessCodes] = useState([]);
-  const [asyncFatalError, setAsyncFatalError] = useState(null);
   const [pendingSyncOps, setPendingSyncOps] = useState(() => {
     try {
       const raw = localStorage.getItem(PENDING_SYNC_STORAGE_KEY);
@@ -341,11 +322,10 @@ export default function App() {
     } catch {}
     return [];
   });
-  const [lastCloudErrorMsg, setLastCloudErrorMsg] = useState('');
   const pendingSyncOpsRef = useRef(pendingSyncOps);
   const flushingQueueRef = useRef(false);
 
-  const handlePinLogin = async (e) => {
+  const handlePinLogin = (e) => {
     e.preventDefault();
     const clean = pinInput.trim();
     if (!clean) {
@@ -354,111 +334,24 @@ export default function App() {
     }
 
     setPinError('');
-    setCloudAuthError('');
-    setCloudAuthErrorCode('');
-
-    let activeFbUser = firebaseUser;
-    let liveUsers = users;
-    let liveAccessCodes = accessCodes;
-    let connectedNow = false;
-
-    // Conecta o banco de dados online automaticamente se ainda não houver sessão Firebase Auth
-    if (!ensureValidFirebaseUser(activeFbUser)) {
-      setCloudSyncing(true);
-      try {
-        const result = await signInWithGoogleClinic();
-        if (result?.user && ensureValidFirebaseUser(result.user)) {
-          activeFbUser = result.user;
-          setFirebaseUser(result.user);
-          let workspace = await loadOrInitClinicWorkspace(result.user, {
-            clinicName: clinicNameRemote || CLINIC_INFO.name,
-            lgpdAcceptance: systemLgpdAcceptance,
-            dentists: INITIAL_DENTISTS,
-            users: DEFAULT_USERS_LIST,
-            procedures: DEFAULT_PROCEDURES,
-            fixedCosts: DEFAULT_FIXED_COSTS
-          });
-          if (pendingSyncOpsRef.current.length > 0) {
-            const flushRes = await flushPendingSyncOps(result.user);
-            if (flushRes.flushed > 0) {
-              workspace = await loadOrInitClinicWorkspace(result.user, {
-                clinicName: clinicNameRemote || CLINIC_INFO.name,
-                lgpdAcceptance: systemLgpdAcceptance,
-                dentists: INITIAL_DENTISTS,
-                users: DEFAULT_USERS_LIST,
-                procedures: DEFAULT_PROCEDURES,
-                fixedCosts: DEFAULT_FIXED_COSTS
-              });
-            }
-          }
-          if (workspace.clinicName) setClinicNameRemote(workspace.clinicName);
-          if (workspace.lgpdAcceptance) setSystemLgpdAcceptance(workspace.lgpdAcceptance);
-          if (workspace.dentists?.length) setDentists(workspace.dentists);
-          if (workspace.users?.length) {
-            liveUsers = ensureBuiltInUsers(workspace.users);
-            setUsers(liveUsers);
-          }
-          if (Array.isArray(workspace.accessCodes)) {
-            liveAccessCodes = workspace.accessCodes;
-            setAccessCodes(workspace.accessCodes);
-          }
-          if (workspace.procedures?.length) setProcedures(workspace.procedures);
-          if (workspace.fixedCosts?.length) setFixedCosts(workspace.fixedCosts);
-          setPatients(workspace.patients || []);
-          setAppointments(workspace.appointments || []);
-          setTransactions(workspace.transactions || []);
-          setPaidCommissions(workspace.paidCommissions || {});
-          setRemoteTemplates(workspace.documentTemplates || []);
-          setIsCloudSyncActive(true);
-          setLastCloudErrorMsg('');
-          connectedNow = true;
-        }
-      } catch (err) {
-        const code = err?.code || '';
-        setCloudAuthErrorCode(code);
-        if (code === 'auth/popup-blocked') {
-          setCloudAuthError(
-            'O navegador bloqueou a janela automática do Google. Clique em "Abrir em nova aba" abaixo para conectar o banco online.'
-          );
-        } else if (code === 'auth/unauthorized-domain') {
-          const host = typeof window !== 'undefined' ? window.location.hostname : '';
-          setCloudAuthError(
-            `Domínio não autorizado no Firebase Authentication (${host}). Adicione este domínio em Firebase Console > Authentication > Settings > Authorized domains.`
-          );
-        } else if (code === 'auth/popup-closed-by-user') {
-          setCloudAuthError('Login Google fechado antes de concluir a conexão com o banco online.');
-        } else {
-          setCloudAuthError(err?.message || 'Não foi possível conectar automaticamente ao banco online.');
-        }
-      } finally {
-        setCloudSyncing(false);
-      }
-    } else if (pendingSyncOpsRef.current.length > 0) {
-      flushPendingSyncOps(activeFbUser);
-    }
 
     const completeOperatorLogin = (operator) => {
       setAuthenticatedUser(operator);
       try {
         sessionStorage.setItem('sttudio_authenticated_user', JSON.stringify(operator));
       } catch (err) {}
-      if (ensureValidFirebaseUser(activeFbUser)) {
-        fsMarkAccessCodeUsed(activeFbUser, operator.id).catch(() => {});
+      if (isSupabaseConfigured()) {
+        markAccessCodeUsed(operator.id).catch(() => {});
       }
-      triggerToast(
-        connectedNow
-          ? `Banco online conectado! Acesso autorizado: ${operator.name}`
-          : `Acesso autorizado: ${operator.name}`,
-        'success'
-      );
+      triggerToast(`Acesso autorizado: ${operator.name}`, 'success');
       setPinInput('');
       setPinError('');
     };
 
-    const matchedAccess = liveAccessCodes.find((ac) => (ac.code || '').trim() === clean);
+    const matchedAccess = accessCodes.find((ac) => (ac.code || '').trim() === clean);
     if (matchedAccess) {
       if (matchedAccess.active === false) {
-        setPinError('Este código de acesso está bloqueado no banco de dados.');
+        setPinError('Este código de acesso está bloqueado.');
         triggerToast('Código de acesso bloqueado pelo administrador.', 'error');
         return;
       }
@@ -475,11 +368,11 @@ export default function App() {
       return;
     }
 
-    const matchedUser = liveUsers.find((u) => u.code && u.code.trim() === clean);
+    const matchedUser = users.find((u) => u.code && u.code.trim() === clean);
     if (matchedUser) {
-      const codeStatus = liveAccessCodes.find((ac) => ac.userId === matchedUser.id);
+      const codeStatus = accessCodes.find((ac) => ac.userId === matchedUser.id);
       if (codeStatus && codeStatus.active === false) {
-        setPinError('Este código de acesso está bloqueado no banco de dados.');
+        setPinError('Este código de acesso está bloqueado.');
         triggerToast('Código de acesso bloqueado pelo administrador.', 'error');
         return;
       }
@@ -496,8 +389,8 @@ export default function App() {
       return;
     }
 
-    const adminRecord = liveUsers.find((u) => u.id === 'usr-admin');
-    const principalRecord = liveUsers.find((u) => u.id === 'usr-1');
+    const adminRecord = users.find((u) => u.id === 'usr-admin');
+    const principalRecord = users.find((u) => u.id === 'usr-1');
 
     if (clean === '6945' && !(adminRecord?.code && adminRecord.code.trim())) {
       completeOperatorLogin({
@@ -508,9 +401,9 @@ export default function App() {
         modules: ALL_MODULE_IDS
       });
     } else if (clean === '5665' && !(principalRecord?.code && principalRecord.code.trim())) {
-      const principalCodeStatus = liveAccessCodes.find((ac) => ac.userId === 'usr-1');
+      const principalCodeStatus = accessCodes.find((ac) => ac.userId === 'usr-1');
       if (principalCodeStatus && principalCodeStatus.active === false) {
-        setPinError('Este código de acesso está bloqueado no banco de dados.');
+        setPinError('Este código de acesso está bloqueado.');
         triggerToast('Código de acesso bloqueado pelo administrador.', 'error');
         return;
       }
@@ -550,10 +443,10 @@ export default function App() {
     try {
       sessionStorage.setItem('sttudio_authenticated_user', JSON.stringify(ownerUser));
     } catch {}
-    if (!firebaseUser) {
-      setFirebaseUser({ uid: 'sttudio-sorriso-owner-uid', email: CLINIC_OWNER_EMAIL, emailVerified: true });
+    if (isSupabaseConfigured()) {
+      markAccessCodeUsed('usr-1').catch(() => {});
     }
-    triggerToast('Conectado automaticamente como Sttudio Sorriso (sttudiosorriso@gmail.com)!', 'success');
+    triggerToast('Acesso liberado como Sttudio Sorriso!', 'success');
   };
 
   const loadInitialState = () => {
@@ -1068,67 +961,46 @@ export default function App() {
     }
   }, []);
 
-  const flushPendingSyncOps = useCallback(
-    async (fbUserOverride) => {
-      const targetUser = fbUserOverride || firebaseUser;
-      if (!ensureValidFirebaseUser(targetUser)) {
-        return { flushed: 0, remaining: pendingSyncOpsRef.current.length };
-      }
-      if (flushingQueueRef.current) {
-        return { flushed: 0, remaining: pendingSyncOpsRef.current.length };
-      }
+  const flushPendingSyncOps = useCallback(async () => {
+    if (!isSupabaseConfigured()) {
+      return { flushed: 0, remaining: 0 };
+    }
+    if (flushingQueueRef.current) {
+      return { flushed: 0, remaining: pendingSyncOpsRef.current.length };
+    }
 
-      let remaining = [...pendingSyncOpsRef.current];
-      if (remaining.length === 0) {
-        setLastCloudErrorMsg('');
-        return { flushed: 0, remaining: 0 };
-      }
+    let remaining = [...pendingSyncOpsRef.current];
+    if (remaining.length === 0) {
+      return { flushed: 0, remaining: 0 };
+    }
 
-      flushingQueueRef.current = true;
-      setCloudSyncing(true);
-      let flushedCount = 0;
+    flushingQueueRef.current = true;
+    let flushedCount = 0;
 
-      try {
-        while (remaining.length > 0) {
-          const nextOp = remaining[0];
-          try {
-            await executeQueuedSyncOp(targetUser, nextOp);
-            flushedCount += 1;
-            remaining = remaining.slice(1);
-            persistPendingQueue(remaining);
-          } catch (err) {
-            const raw = err instanceof Error ? err.message : String(err || '');
-            if (raw.toLowerCase().includes('permission') || raw.toLowerCase().includes('insufficient')) {
-              setAsyncFatalError(err instanceof Error ? err : new Error(raw));
-            } else {
-              const label = nextOp?.label || 'alteração';
-              const msg = `Falha ao sincronizar "${label}" com o banco online. A alteração continua na fila.`;
-              setLastCloudErrorMsg(msg);
-              triggerToast(msg, 'error');
-            }
-            break;
-          }
+    try {
+      while (remaining.length > 0) {
+        const nextOp = remaining[0];
+        try {
+          await executeSupabaseOp(nextOp);
+          flushedCount += 1;
+          remaining = remaining.slice(1);
+          persistPendingQueue(remaining);
+        } catch (err) {
+          console.error('Erro ao sincronizar pendência com Supabase:', err);
+          break;
         }
-
-        if (remaining.length === 0 && flushedCount > 0) {
-          setLastCloudErrorMsg('');
-          triggerToast(
-            `${flushedCount} alteração(ões) pendente(s) sincronizada(s) com o banco online!`,
-            'success'
-          );
-        }
-      } finally {
-        flushingQueueRef.current = false;
-        setCloudSyncing(false);
       }
+    } finally {
+      flushingQueueRef.current = false;
+    }
 
-      return { flushed: flushedCount, remaining: remaining.length };
-    },
-    [firebaseUser, persistPendingQueue, triggerToast]
-  );
+    return { flushed: flushedCount, remaining: remaining.length };
+  }, [persistPendingQueue]);
 
   const queueCloudOps = useCallback(
     async (opsList) => {
+      if (!isSupabaseConfigured()) return true;
+
       const list = (Array.isArray(opsList) ? opsList : [opsList])
         .filter((op) => op && op.type)
         .map((op, idx) => ({
@@ -1141,154 +1013,41 @@ export default function App() {
 
       if (list.length === 0) return true;
 
-      if (!ensureValidFirebaseUser(firebaseUser)) {
-        persistPendingQueue([...pendingSyncOpsRef.current, ...list]);
-        const offlineMsg =
-          'Atenção: alteração salva só neste dispositivo. Conecte o banco online para gravar na nuvem.';
-        setLastCloudErrorMsg(offlineMsg);
-        setTimeout(() => {
-          triggerToast(offlineMsg, 'error');
-        }, 60);
-        return false;
-      }
-
       for (let i = 0; i < list.length; i++) {
         const op = list[i];
         try {
-          await executeQueuedSyncOp(firebaseUser, op);
+          await executeSupabaseOp(op);
         } catch (err) {
-          const raw = err instanceof Error ? err.message : String(err || '');
-          if (raw.toLowerCase().includes('permission') || raw.toLowerCase().includes('insufficient')) {
-            setAsyncFatalError(err instanceof Error ? err : new Error(raw));
-          } else {
-            const notSent = list.slice(i);
-            persistPendingQueue([...pendingSyncOpsRef.current, ...notSent]);
-            const errMsg = `Não foi possível salvar "${op.label}" online agora. Alteração guardada na fila para reenvio.`;
-            setLastCloudErrorMsg(errMsg);
-            console.error('Erro ao sincronizar alteração online:', err);
-            setTimeout(() => {
-              triggerToast(errMsg, 'error');
-            }, 60);
-          }
+          const notSent = list.slice(i);
+          persistPendingQueue([...pendingSyncOpsRef.current, ...notSent]);
+          console.error('Erro ao gravar no Supabase:', err);
+          setTimeout(() => {
+            triggerToast(
+              `Não foi possível enviar "${op.label}" ao Supabase agora. Alteração guardada localmente para reenvio.`,
+              'error'
+            );
+          }, 60);
           return false;
         }
       }
 
       if (pendingSyncOpsRef.current.length > 0) {
-        flushPendingSyncOps(firebaseUser);
-      } else {
-        setLastCloudErrorMsg('');
+        flushPendingSyncOps();
       }
       return true;
     },
-    [firebaseUser, flushPendingSyncOps, persistPendingQueue, triggerToast]
+    [flushPendingSyncOps, persistPendingQueue, triggerToast]
   );
 
-  const activateGoogleOperatorSession = useCallback(
-    (fbUser, currentUsersList) => {
-      if (!fbUser) return;
-      const isOwner = (fbUser.email || '').toLowerCase() === CLINIC_OWNER_EMAIL;
-      const list = Array.isArray(currentUsersList) ? currentUsersList : [];
-      const matched = list.find(
-        (u) => u.email && fbUser.email && u.email.toLowerCase() === fbUser.email.toLowerCase()
-      );
-      const nextOp = matched
-        ? {
-            id: matched.id,
-            name: matched.name,
-            role: matched.role,
-            code: matched.code || '',
-            modules:
-              Array.isArray(matched.modules) && matched.modules.length > 0
-                ? matched.modules
-                : ALL_MODULE_IDS
-          }
-        : {
-            id: 'usr-google',
-            name:
-              fbUser.displayName ||
-              (isOwner ? CLINIC_INFO.dentistName : fbUser.email || 'Administrador Online'),
-            role: isOwner ? `Cirurgiã-Dentista • ${CLINIC_INFO.dentistCro}` : 'Administrador Online',
-            code: '',
-            modules: ALL_MODULE_IDS
-          };
-      setAuthenticatedUser(nextOp);
-      try {
-        sessionStorage.setItem('sttudio_authenticated_user', JSON.stringify(nextOp));
-      } catch {}
-    },
-    []
-  );
-
-  const handleGoogleClinicLogin = async () => {
-    setCloudAuthError('');
-    setCloudAuthErrorCode('');
-    setCloudSyncing(true);
-    try {
-      const result = await signInWithGoogleClinic();
-      if (result?.user) {
-        setFirebaseUser(result.user);
-        if (!authenticatedUser) {
-          activateGoogleOperatorSession(result.user, users);
-        }
-        triggerToast(`Conectado online com ${result.user.email || 'Google'}!`, 'success');
-      }
-    } catch (err) {
-      const code = err?.code || '';
-      setCloudAuthErrorCode(code);
-      if (code === 'auth/popup-blocked') {
-        setCloudAuthError(
-          'O navegador bloqueou a janela do Google. Clique em "Abrir em nova aba" abaixo para concluir o acesso.'
-        );
-      } else if (code === 'auth/unauthorized-domain') {
-        const host = typeof window !== 'undefined' ? window.location.hostname : '';
-        setCloudAuthError(
-          `Domínio não autorizado no Firebase Authentication (${host}). Adicione este domínio em Firebase Console > Authentication > Settings > Authorized domains.`
-        );
-      } else if (code === 'auth/popup-closed-by-user') {
-        setCloudAuthError('Login cancelado antes de concluir a seleção da conta Google.');
-      } else {
-        setCloudAuthError(err?.message || 'Falha ao conectar conta Google.');
-      }
-    } finally {
-      setCloudSyncing(false);
-    }
-  };
-
-  const handleDisconnectGoogle = async () => {
-    try {
-      await signOutGoogleClinic();
-      setIsCloudSyncActive(false);
-      triggerToast('Conta Google desconectada.', 'info');
-    } catch (err) {
-      console.warn('Erro ao desconectar conta Google:', err);
-    }
-  };
-
-  // Boot: testar conexão Firestore e observar estado do Firebase Auth
+  // Hidratação inicial do Supabase (quando VITE_SUPABASE_URL e VITE_SUPABASE_ANON_KEY estiverem configuradas)
   useEffect(() => {
-    testConnection();
-    const unsub = onAuthStateChanged(auth, (fbUser) => {
-      setFirebaseUser(fbUser);
-      setAuthReady(true);
-    });
-    return unsub;
-  }, []);
-
-  // Hidratação inicial e sincronização em tempo real do workspace online (Firestore)
-  useEffect(() => {
-    if (!authReady || !ensureValidFirebaseUser(firebaseUser)) {
-      setIsCloudSyncActive(false);
-      return undefined;
-    }
+    if (!isSupabaseConfigured()) return undefined;
 
     let cancelled = false;
-    let unsubCollections = null;
 
-    const initOnline = async () => {
-      setCloudSyncing(true);
+    const initSupabase = async () => {
       try {
-        let workspace = await loadOrInitClinicWorkspace(firebaseUser, {
+        let workspace = await loadOrInitClinicWorkspace({
           clinicName: clinicNameRemote || CLINIC_INFO.name,
           lgpdAcceptance: systemLgpdAcceptance,
           dentists: INITIAL_DENTISTS,
@@ -1296,13 +1055,13 @@ export default function App() {
           procedures: DEFAULT_PROCEDURES,
           fixedCosts: DEFAULT_FIXED_COSTS
         });
-        if (cancelled) return;
+        if (cancelled || !workspace) return;
 
         if (pendingSyncOpsRef.current.length > 0) {
-          const flushRes = await flushPendingSyncOps(firebaseUser);
+          const flushRes = await flushPendingSyncOps();
           if (cancelled) return;
           if (flushRes.flushed > 0) {
-            workspace = await loadOrInitClinicWorkspace(firebaseUser, {
+            workspace = await loadOrInitClinicWorkspace({
               clinicName: clinicNameRemote || CLINIC_INFO.name,
               lgpdAcceptance: systemLgpdAcceptance,
               dentists: INITIAL_DENTISTS,
@@ -1310,7 +1069,7 @@ export default function App() {
               procedures: DEFAULT_PROCEDURES,
               fixedCosts: DEFAULT_FIXED_COSTS
             });
-            if (cancelled) return;
+            if (cancelled || !workspace) return;
           }
         }
 
@@ -1326,112 +1085,25 @@ export default function App() {
         setTransactions(workspace.transactions || []);
         setPaidCommissions(workspace.paidCommissions || {});
         setRemoteTemplates(workspace.documentTemplates || []);
-        setIsCloudSyncActive(true);
-        if (pendingSyncOpsRef.current.length === 0) {
-          setLastCloudErrorMsg('');
-        }
-
-        unsubCollections = subscribeClinicCollections(firebaseUser, {
-          onWorkspace: (ws) => {
-            if (ws.clinicName) setClinicNameRemote(ws.clinicName);
-            if (ws.lgpdAcceptance) setSystemLgpdAcceptance(ws.lgpdAcceptance);
-          },
-          onDentists: (items) => {
-            if (items.length > 0) setDentists(items);
-          },
-          onUsers: (items) => {
-            if (items.length > 0) setUsers(ensureBuiltInUsers(items));
-          },
-          onAccessCodes: (items) => {
-            setAccessCodes(items);
-          },
-          onProcedures: (items) => {
-            if (items.length > 0) setProcedures(items);
-          },
-          onPatients: (items) => {
-            setPatients((prev) => {
-              const prevMap = new Map(prev.map((p) => [p.id, p]));
-              return items.map((item) => {
-                const existing = prevMap.get(item.id);
-                return {
-                  ...item,
-                  evolutions: existing?.evolutions || [],
-                  budgets: existing?.budgets || [],
-                  attachments: existing?.attachments || []
-                };
-              });
-            });
-          },
-          onAppointments: (items) => setAppointments(items),
-          onTransactions: (items) => setTransactions(items),
-          onFixedCosts: (items) => {
-            if (items.length > 0) setFixedCosts(items);
-          },
-          onPaidCommissions: (map) => setPaidCommissions(map),
-          onDocumentTemplates: (items) => setRemoteTemplates(items)
-        });
       } catch (err) {
         if (!cancelled) {
-          const raw = err instanceof Error ? err.message : String(err || '');
-          if (raw.toLowerCase().includes('permission') || raw.toLowerCase().includes('insufficient')) {
-            setAsyncFatalError(err instanceof Error ? err : new Error(raw));
-          } else {
-            const msg = 'Não foi possível conectar ao banco online agora. Alterações seguem na fila local.';
-            setLastCloudErrorMsg(msg);
-            triggerToast(msg, 'error');
-          }
+          console.error('Erro ao conectar ao Supabase:', err);
+          triggerToast('Não foi possível sincronizar com o Supabase agora. Operando em modo local.', 'error');
         }
-      } finally {
-        if (!cancelled) setCloudSyncing(false);
       }
     };
 
-    initOnline();
+    initSupabase();
 
     return () => {
       cancelled = true;
-      if (typeof unsubCollections === 'function') {
-        unsubCollections();
-      }
     };
-  }, [authReady, firebaseUser?.uid]);
+  }, []);
 
   const selectedPatient = useMemo(
     () => patients.find((p) => p.id === selectedPatientId) || patients[0],
     [patients, selectedPatientId]
   );
-
-  // Sincronização em tempo real das subcoleções do paciente selecionado
-  useEffect(() => {
-    if (
-      !authReady ||
-      !ensureValidFirebaseUser(firebaseUser) ||
-      !isCloudSyncActive ||
-      !selectedPatient?.id
-    ) {
-      return undefined;
-    }
-
-    const activePid = selectedPatient.id;
-    const unsub = subscribePatientSubcollections(firebaseUser, activePid, {
-      onEvolutions: (evolutions) => {
-        setPatients((prev) =>
-          prev.map((pat) => (pat.id === activePid ? { ...pat, evolutions } : pat))
-        );
-      },
-      onBudgets: (budgets) => {
-        setPatients((prev) =>
-          prev.map((pat) => (pat.id === activePid ? { ...pat, budgets } : pat))
-        );
-      },
-      onAttachments: (attachments) => {
-        setPatients((prev) =>
-          prev.map((pat) => (pat.id === activePid ? { ...pat, attachments } : pat))
-        );
-      }
-    });
-    return unsub;
-  }, [authReady, firebaseUser?.uid, isCloudSyncActive, selectedPatient?.id]);
 
   // Sincroniza rascunho da anamnese e seleção padrão da aba de assinaturas quando o paciente muda
   useEffect(() => {
@@ -2738,10 +2410,6 @@ export default function App() {
       ? allNavItems.filter((item) => authenticatedUser.modules.includes(item.id))
       : allNavItems;
 
-  if (asyncFatalError) {
-    throw asyncFatalError;
-  }
-
   if (!authenticatedUser) {
     return (
       <div className="min-h-screen flex flex-col lg:flex-row font-sans text-[var(--ink-primary)] bg-sttudio-rose-gradient">
@@ -2901,76 +2569,15 @@ export default function App() {
 
               <button
                 type="submit"
-                disabled={cloudSyncing}
-                className="w-full mt-2 py-3.5 px-4 min-h-[46px] rounded-xl bg-[#261c1a] hover:bg-[#722637] text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-xs active:scale-[0.99] disabled:opacity-60"
+                className="w-full mt-2 py-3.5 px-4 min-h-[46px] rounded-xl bg-[#261c1a] hover:bg-[#722637] text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-xs active:scale-[0.99]"
               >
-                {cloudSyncing ? (
-                  <>
-                    <RefreshCw className="w-4 h-4 animate-spin text-[#e6cdd0]" />
-                    <span>Conectando banco e entrando...</span>
-                  </>
-                ) : (
-                  <>
-                    <Key className="w-4 h-4 text-[#e6cdd0] -rotate-45" />
-                    <span>Entrar no sistema</span>
-                    <ArrowRight className="w-4 h-4 text-[#e6cdd0]" />
-                  </>
-                )}
+                <Key className="w-4 h-4 text-[#e6cdd0] -rotate-45" />
+                <span>Entrar no sistema</span>
+                <ArrowRight className="w-4 h-4 text-[#e6cdd0]" />
               </button>
             </form>
 
             <div className="mt-5 pt-4 border-t border-[var(--border-row)] space-y-3">
-              {firebaseUser ? (
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between gap-2 rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-2 text-xs text-emerald-800">
-                    <span className="truncate font-semibold flex items-center gap-1.5">
-                      <Cloud className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                      <span className="truncate">
-                        {isCloudSyncActive
-                          ? `Banco conectado automaticamente (${firebaseUser.email})`
-                          : `Conectando banco online (${firebaseUser.email})...`}
-                      </span>
-                    </span>
-                    <button
-                      type="button"
-                      onClick={handleDisconnectGoogle}
-                      className="text-[11px] font-bold text-emerald-900 underline cursor-pointer shrink-0"
-                    >
-                      Sair
-                    </button>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => activateGoogleOperatorSession(firebaseUser, users)}
-                    className="w-full py-2.5 px-4 rounded-xl bg-[#722637] hover:bg-[#5a1d2b] text-white font-semibold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
-                  >
-                    <Cloud className="w-4 h-4" />
-                    <span>Entrar direto com conta Google conectada</span>
-                  </button>
-                </div>
-              ) : (
-                <div className="space-y-2">
-                  <p className="text-[11px] text-[var(--ink-secondary)] text-center leading-relaxed">
-                    Ao entrar com seu código pessoal, o banco de dados online se conecta automaticamente.
-                  </p>
-                  <button
-                    type="button"
-                    onClick={handleGoogleClinicLogin}
-                    disabled={cloudSyncing}
-                    className="w-full py-2.5 px-4 min-h-[42px] rounded-xl border border-[var(--border-control)] bg-[#faf7f7] hover:bg-[#f4eaec] text-[var(--ink-primary)] font-semibold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60"
-                  >
-                    {cloudSyncing ? (
-                      <RefreshCw className="w-4 h-4 animate-spin text-[#722637]" />
-                    ) : (
-                      <Cloud className="w-4 h-4 text-[#722637]" />
-                    )}
-                    <span>
-                      {cloudSyncing ? 'Conectando banco online...' : 'Conectar conta Google agora (opcional)'}
-                    </span>
-                  </button>
-                </div>
-              )}
-
               <button
                 type="button"
                 onClick={handleAutoOwnerLogin}
@@ -2979,31 +2586,6 @@ export default function App() {
                 <ShieldCheck className="w-4 h-4 text-[#e6cdd0]" />
                 <span>Entrar automático como Sttudio Sorriso</span>
               </button>
-
-              {cloudAuthError && (
-                <div className="rounded-xl bg-rose-50 border border-rose-200 p-2.5 text-xs text-rose-700 space-y-1.5">
-                  <p className="font-medium">{cloudAuthError}</p>
-                  {cloudAuthErrorCode === 'auth/popup-blocked' && typeof window !== 'undefined' && (
-                    <a
-                      href={window.location.href}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-block font-bold underline text-[#722637]"
-                    >
-                      Abrir em nova aba
-                    </a>
-                  )}
-                </div>
-              )}
-
-              {pendingSyncOps.length > 0 && (
-                <div className="rounded-xl bg-amber-50 border border-amber-300 px-3 py-2 text-xs text-amber-950 flex items-center gap-2">
-                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-                  <span>
-                    <strong className="font-mono-tabular">{pendingSyncOps.length}</strong> alteração(ões) local(is) aguardando conexão para subir ao banco online.
-                  </span>
-                </div>
-              )}
 
               <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--ink-muted)] pt-1">
                 <span>Identificação automática por código</span>
@@ -3116,59 +2698,6 @@ export default function App() {
         </nav>
 
         <div className="p-4 border-t border-[#3a2b28] space-y-3">
-          {/* STATUS BANCO ONLINE */}
-          {ensureValidFirebaseUser(firebaseUser) ? (
-            <div className="px-3 py-2 rounded-xl bg-emerald-950/60 border border-emerald-700/40 space-y-1.5 text-[11px] text-emerald-200">
-              <div className="flex items-center justify-between gap-2">
-                <span className="flex items-center gap-1.5 truncate font-semibold">
-                  <Cloud className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                  <span className="truncate">
-                    {cloudSyncing
-                      ? 'Sincronizando...'
-                      : pendingSyncOps.length > 0
-                        ? `${pendingSyncOps.length} pendente(s)`
-                        : isCloudSyncActive
-                          ? 'Banco Online Ativo'
-                          : 'Conectando...'}
-                  </span>
-                </span>
-                <button
-                  type="button"
-                  onClick={handleDisconnectGoogle}
-                  className="text-[10px] text-emerald-300 hover:text-white underline shrink-0 cursor-pointer"
-                >
-                  Desconectar
-                </button>
-              </div>
-              {pendingSyncOps.length > 0 && !cloudSyncing && (
-                <button
-                  type="button"
-                  onClick={() => flushPendingSyncOps(firebaseUser)}
-                  className="w-full py-1 px-2 rounded-lg bg-amber-500/20 border border-amber-400/50 text-amber-200 hover:bg-amber-500/30 text-[10px] font-semibold flex items-center justify-center gap-1 cursor-pointer"
-                >
-                  <RefreshCw className="w-3 h-3" />
-                  <span>Sincronizar pendentes</span>
-                </button>
-              )}
-            </div>
-          ) : (
-            <button
-              type="button"
-              onClick={handleGoogleClinicLogin}
-              disabled={cloudSyncing}
-              className="w-full flex items-center justify-center gap-2 py-2 px-3 rounded-xl bg-[#722637] hover:bg-[#8b3045] text-white text-xs font-semibold transition-colors cursor-pointer disabled:opacity-60"
-            >
-              <Cloud className="w-3.5 h-3.5 shrink-0" />
-              <span>
-                {cloudSyncing
-                  ? 'Conectando...'
-                  : pendingSyncOps.length > 0
-                    ? `Conectar e Sincronizar (${pendingSyncOps.length})`
-                    : 'Conectar Banco Online'}
-              </span>
-            </button>
-          )}
-
           {/* PERFIL DO USUÁRIO LOGADO COM LOGOUT */}
           <div className="p-3.5 rounded-xl bg-[#1b1312]/90 border border-[#3a2b28] space-y-2">
             <div className="flex items-center justify-between gap-2">
@@ -3330,55 +2859,6 @@ export default function App() {
 
         {/* ÁREA DE CONTEÚDO DAS ABAS */}
         <main className="flex-1 p-3 sm:p-8 max-w-7xl w-full mx-auto space-y-6">
-          {(!ensureValidFirebaseUser(firebaseUser) || pendingSyncOps.length > 0 || lastCloudErrorMsg) && (
-            <div
-              role="alert"
-              className="rounded-xl border border-amber-300 bg-amber-50/90 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-amber-950"
-            >
-              <div className="flex items-start gap-2.5 min-w-0">
-                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                <div className="text-xs leading-relaxed min-w-0">
-                  <p className="font-semibold">
-                    {!ensureValidFirebaseUser(firebaseUser)
-                      ? 'Banco de dados online desconectado'
-                      : pendingSyncOps.length > 0
-                        ? `Atenção: ${pendingSyncOps.length} alteração(ões) aguardando envio para o banco online`
-                        : 'Aviso de sincronização com o banco online'}
-                  </p>
-                  <p className="text-amber-900">
-                    {!ensureValidFirebaseUser(firebaseUser)
-                      ? pendingSyncOps.length > 0
-                        ? `Você possui ${pendingSyncOps.length} alteração(ões) salva(s) apenas neste dispositivo. Conecte sua conta Google para enviar tudo para a nuvem.`
-                        : 'Conecte sua conta Google para que todas as alterações fiquem salvas no banco online.'
-                      : lastCloudErrorMsg ||
-                        'Clique no botão ao lado para concluir a gravação das alterações pendentes no banco online.'}
-                  </p>
-                </div>
-              </div>
-              {!ensureValidFirebaseUser(firebaseUser) ? (
-                <button
-                  type="button"
-                  onClick={handleGoogleClinicLogin}
-                  disabled={cloudSyncing}
-                  className="shrink-0 inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#722637] hover:bg-[#5a1d2b] text-white text-xs font-semibold transition-colors cursor-pointer disabled:opacity-60"
-                >
-                  <Cloud className="w-3.5 h-3.5" />
-                  <span>{cloudSyncing ? 'Conectando...' : 'Conectar e Sincronizar'}</span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => flushPendingSyncOps(firebaseUser)}
-                  disabled={cloudSyncing}
-                  className="shrink-0 inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-amber-900 hover:bg-amber-950 text-white text-xs font-semibold transition-colors cursor-pointer disabled:opacity-60"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${cloudSyncing ? 'animate-spin' : ''}`} />
-                  <span>{cloudSyncing ? 'Sincronizando...' : 'Sincronizar Agora'}</span>
-                </button>
-              )}
-            </div>
-          )}
-
           {activeTab === 'operations' && (
             <Suspense
               fallback={
