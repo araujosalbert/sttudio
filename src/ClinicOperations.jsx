@@ -117,11 +117,16 @@ export default function ClinicOperations({
   patients = [],
   dentists = [],
   preselectedPatientId = '',
+  remoteTemplates = null,
+  remoteClinicName = '',
+  onSaveRemoteTemplate,
+  onDeleteRemoteTemplate,
+  onSaveRemoteClinicName,
 }) {
   const stored = useMemo(() => readOperationsState(KEY), []);
   const [section, setSection] = useState('documents');
   const [templates, setTemplates] = useState(() => {
-    const saved = stored.templates;
+    const saved = Array.isArray(remoteTemplates) && remoteTemplates.length > 0 ? remoteTemplates : stored.templates;
     if (Array.isArray(saved) && saved.length > 0) {
       const merged = [...saved];
       DEFAULT_TEMPLATES.forEach((def) => {
@@ -132,7 +137,7 @@ export default function ClinicOperations({
     return DEFAULT_TEMPLATES;
   });
 
-  const [clinicName, setClinicName] = useState(stored.clinicName || CLINIC_INFO.name);
+  const [clinicName, setClinicName] = useState(remoteClinicName || stored.clinicName || CLINIC_INFO.name);
   const [selectedPatientId, setSelectedPatientId] = useState(preselectedPatientId || patients[0]?.id || '');
   const [customPatientName, setCustomPatientName] = useState('');
   const [customPatientCpf, setCustomPatientCpf] = useState('');
@@ -174,6 +179,24 @@ export default function ClinicOperations({
       setSection('documents');
     }
   }, [preselectedPatientId]);
+
+  useEffect(() => {
+    if (Array.isArray(remoteTemplates) && remoteTemplates.length > 0) {
+      const merged = [...DEFAULT_TEMPLATES];
+      remoteTemplates.forEach((rt) => {
+        const idx = merged.findIndex((t) => t.id === rt.id);
+        if (idx >= 0) merged[idx] = rt;
+        else merged.push(rt);
+      });
+      setTemplates(merged);
+    }
+  }, [remoteTemplates]);
+
+  useEffect(() => {
+    if (remoteClinicName) {
+      setClinicName(remoteClinicName);
+    }
+  }, [remoteClinicName]);
 
   // Sync editor DOM only when switching templates or resetting
   useEffect(() => {
@@ -286,6 +309,7 @@ export default function ClinicOperations({
     setSelectedTemplateId(newTpl.id);
     setNewTemplateName('');
     persist(next);
+    onSaveRemoteTemplate?.(newTpl);
     showNotice(`Modelo "${newTpl.name}" salvo com sucesso!`);
   };
 
@@ -295,6 +319,7 @@ export default function ClinicOperations({
     const next = templates.filter((t) => t.id !== tplId);
     setTemplates(next);
     persist(next);
+    onDeleteRemoteTemplate?.(tplId);
     handleSelectTemplate(DEFAULT_TEMPLATES[0]);
     showNotice('Modelo personalizado removido.');
   };
@@ -1049,6 +1074,7 @@ export default function ClinicOperations({
               type="button"
               onClick={() => {
                 persist();
+                onSaveRemoteClinicName?.(clinicName);
                 showNotice('Configurações da clínica salvas.');
               }}
               className="rounded-xl bg-[#722637] hover:bg-[#5a1d2b] px-4 py-2.5 text-sm font-semibold text-white cursor-pointer"
