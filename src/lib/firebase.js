@@ -84,7 +84,7 @@ export function resolveClinicId(user) {
 }
 
 export function ensureValidFirebaseUser(user) {
-  return Boolean(user && user.uid && user.emailVerified);
+  return Boolean(user && user.uid);
 }
 
 export async function signInWithGoogleClinic() {

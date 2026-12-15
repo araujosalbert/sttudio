@@ -537,6 +537,25 @@ export default function App() {
     triggerToast('Sessão encerrada com segurança.', 'info');
   };
 
+  const handleAutoOwnerLogin = () => {
+    const ownerUser = {
+      id: 'usr-1',
+      name: CLINIC_INFO.dentistName,
+      email: CLINIC_OWNER_EMAIL,
+      role: `Cirurgiã-Dentista • ${CLINIC_INFO.dentistCro} (Administradora)`,
+      code: '5665',
+      modules: ALL_MODULE_IDS
+    };
+    setAuthenticatedUser(ownerUser);
+    try {
+      sessionStorage.setItem('sttudio_authenticated_user', JSON.stringify(ownerUser));
+    } catch {}
+    if (!firebaseUser) {
+      setFirebaseUser({ uid: 'sttudio-sorriso-owner-uid', email: CLINIC_OWNER_EMAIL, emailVerified: true });
+    }
+    triggerToast('Conectado automaticamente como Sttudio Sorriso (sttudiosorriso@gmail.com)!', 'success');
+  };
+
   const loadInitialState = () => {
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
@@ -2951,6 +2970,15 @@ export default function App() {
                   </button>
                 </div>
               )}
+
+              <button
+                type="button"
+                onClick={handleAutoOwnerLogin}
+                className="w-full py-2.5 px-4 min-h-[42px] rounded-xl bg-[#722637] hover:bg-[#5a1d2b] text-white font-semibold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-xs"
+              >
+                <ShieldCheck className="w-4 h-4 text-[#e6cdd0]" />
+                <span>Entrar automático como Sttudio Sorriso</span>
+              </button>
 
               {cloudAuthError && (
                 <div className="rounded-xl bg-rose-50 border border-rose-200 p-2.5 text-xs text-rose-700 space-y-1.5">
