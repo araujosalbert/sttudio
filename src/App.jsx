@@ -17,39 +17,8 @@ import {
   loadOrInitClinicWorkspace,
   subscribeClinicCollections,
   subscribePatientSubcollections,
-  fsSaveWorkspaceClinicInfo,
-  fsSaveWorkspaceLgpd,
-  fsCreateDentist,
-  fsUpdateDentist,
-  fsDeleteDentist,
-  fsCreateUser,
-  fsSaveUser,
-  fsDeleteUser,
-  fsCreateProcedure,
-  fsUpdateProcedure,
-  fsCreatePatient,
-  fsUpdatePatientOdontogram,
-  fsUpdatePatientCustomPrices,
-  fsUpdatePatientAnamnesis,
-  fsUpdatePatientLastVisit,
-  fsCreateEvolution,
-  fsUpdateEvolutionSignature,
-  fsCreateBudget,
-  fsUpdateBudgetStatus,
-  fsUpdateBudgetSignature,
-  fsCreateAttachment,
-  fsCreateAppointment,
-  fsUpdateAppointmentStatus,
-  fsUpdateAppointmentTime,
-  fsCreateTransaction,
-  fsCreateTransactionsBatch,
-  fsUpdateTransactionStatus,
-  fsCreateFixedCost,
-  fsUpdateFixedCostAmount,
-  fsDeleteFixedCost,
-  fsCreatePaidCommission,
-  fsSaveDocumentTemplate,
-  fsDeleteDocumentTemplate
+  fsMarkAccessCodeUsed,
+  executeQueuedSyncOp
 } from './lib/clinicFirestore';
 import {
   LayoutDashboard,
@@ -120,6 +89,7 @@ const ClinicOperations = lazy(() => import('./ClinicOperations.jsx'));
 // ============================================================================
 
 const STORAGE_KEY = 'odontoflow_pro_v4_data';
+const PENDING_SYNC_STORAGE_KEY = 'sttudio_pending_cloud_ops_v1';
 
 const DEFAULT_FIXED_COSTS = [
   { id: 'fc-rent', name: 'Aluguel da Clínica', category: 'Aluguel', amount: 2450.0 },
@@ -359,9 +329,23 @@ export default function App() {
   const [cloudAuthErrorCode, setCloudAuthErrorCode] = useState('');
   const [clinicNameRemote, setClinicNameRemote] = useState(CLINIC_INFO.name);
   const [remoteTemplates, setRemoteTemplates] = useState([]);
+  const [accessCodes, setAccessCodes] = useState([]);
   const [asyncFatalError, setAsyncFatalError] = useState(null);
+  const [pendingSyncOps, setPendingSyncOps] = useState(() => {
+    try {
+      const raw = localStorage.getItem(PENDING_SYNC_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {}
+    return [];
+  });
+  const [lastCloudErrorMsg, setLastCloudErrorMsg] = useState('');
+  const pendingSyncOpsRef = useRef(pendingSyncOps);
+  const flushingQueueRef = useRef(false);
 
-  const handlePinLogin = (e) => {
+  const handlePinLogin = async (e) => {
     e.preventDefault();
     const clean = pinInput.trim();
     if (!clean) {
@@ -369,9 +353,137 @@ export default function App() {
       return;
     }
 
-    const matchedUser = users.find((u) => u.code && u.code.trim() === clean);
+    setPinError('');
+    setCloudAuthError('');
+    setCloudAuthErrorCode('');
+
+    let activeFbUser = firebaseUser;
+    let liveUsers = users;
+    let liveAccessCodes = accessCodes;
+    let connectedNow = false;
+
+    // Conecta o banco de dados online automaticamente se ainda não houver sessão Firebase Auth
+    if (!ensureValidFirebaseUser(activeFbUser)) {
+      setCloudSyncing(true);
+      try {
+        const result = await signInWithGoogleClinic();
+        if (result?.user && ensureValidFirebaseUser(result.user)) {
+          activeFbUser = result.user;
+          setFirebaseUser(result.user);
+          let workspace = await loadOrInitClinicWorkspace(result.user, {
+            clinicName: clinicNameRemote || CLINIC_INFO.name,
+            lgpdAcceptance: systemLgpdAcceptance,
+            dentists: INITIAL_DENTISTS,
+            users: DEFAULT_USERS_LIST,
+            procedures: DEFAULT_PROCEDURES,
+            fixedCosts: DEFAULT_FIXED_COSTS
+          });
+          if (pendingSyncOpsRef.current.length > 0) {
+            const flushRes = await flushPendingSyncOps(result.user);
+            if (flushRes.flushed > 0) {
+              workspace = await loadOrInitClinicWorkspace(result.user, {
+                clinicName: clinicNameRemote || CLINIC_INFO.name,
+                lgpdAcceptance: systemLgpdAcceptance,
+                dentists: INITIAL_DENTISTS,
+                users: DEFAULT_USERS_LIST,
+                procedures: DEFAULT_PROCEDURES,
+                fixedCosts: DEFAULT_FIXED_COSTS
+              });
+            }
+          }
+          if (workspace.clinicName) setClinicNameRemote(workspace.clinicName);
+          if (workspace.lgpdAcceptance) setSystemLgpdAcceptance(workspace.lgpdAcceptance);
+          if (workspace.dentists?.length) setDentists(workspace.dentists);
+          if (workspace.users?.length) {
+            liveUsers = ensureBuiltInUsers(workspace.users);
+            setUsers(liveUsers);
+          }
+          if (Array.isArray(workspace.accessCodes)) {
+            liveAccessCodes = workspace.accessCodes;
+            setAccessCodes(workspace.accessCodes);
+          }
+          if (workspace.procedures?.length) setProcedures(workspace.procedures);
+          if (workspace.fixedCosts?.length) setFixedCosts(workspace.fixedCosts);
+          setPatients(workspace.patients || []);
+          setAppointments(workspace.appointments || []);
+          setTransactions(workspace.transactions || []);
+          setPaidCommissions(workspace.paidCommissions || {});
+          setRemoteTemplates(workspace.documentTemplates || []);
+          setIsCloudSyncActive(true);
+          setLastCloudErrorMsg('');
+          connectedNow = true;
+        }
+      } catch (err) {
+        const code = err?.code || '';
+        setCloudAuthErrorCode(code);
+        if (code === 'auth/popup-blocked') {
+          setCloudAuthError(
+            'O navegador bloqueou a janela automática do Google. Clique em "Abrir em nova aba" abaixo para conectar o banco online.'
+          );
+        } else if (code === 'auth/unauthorized-domain') {
+          const host = typeof window !== 'undefined' ? window.location.hostname : '';
+          setCloudAuthError(
+            `Domínio não autorizado no Firebase Authentication (${host}). Adicione este domínio em Firebase Console > Authentication > Settings > Authorized domains.`
+          );
+        } else if (code === 'auth/popup-closed-by-user') {
+          setCloudAuthError('Login Google fechado antes de concluir a conexão com o banco online.');
+        } else {
+          setCloudAuthError(err?.message || 'Não foi possível conectar automaticamente ao banco online.');
+        }
+      } finally {
+        setCloudSyncing(false);
+      }
+    } else if (pendingSyncOpsRef.current.length > 0) {
+      flushPendingSyncOps(activeFbUser);
+    }
+
+    const completeOperatorLogin = (operator) => {
+      setAuthenticatedUser(operator);
+      try {
+        sessionStorage.setItem('sttudio_authenticated_user', JSON.stringify(operator));
+      } catch (err) {}
+      if (ensureValidFirebaseUser(activeFbUser)) {
+        fsMarkAccessCodeUsed(activeFbUser, operator.id).catch(() => {});
+      }
+      triggerToast(
+        connectedNow
+          ? `Banco online conectado! Acesso autorizado: ${operator.name}`
+          : `Acesso autorizado: ${operator.name}`,
+        'success'
+      );
+      setPinInput('');
+      setPinError('');
+    };
+
+    const matchedAccess = liveAccessCodes.find((ac) => (ac.code || '').trim() === clean);
+    if (matchedAccess) {
+      if (matchedAccess.active === false) {
+        setPinError('Este código de acesso está bloqueado no banco de dados.');
+        triggerToast('Código de acesso bloqueado pelo administrador.', 'error');
+        return;
+      }
+      completeOperatorLogin({
+        id: matchedAccess.userId,
+        name: matchedAccess.userName || 'Operador',
+        role: matchedAccess.role || 'Operador',
+        code: clean,
+        modules:
+          Array.isArray(matchedAccess.modules) && matchedAccess.modules.length > 0
+            ? matchedAccess.modules
+            : ['dashboard', 'agenda', 'patients']
+      });
+      return;
+    }
+
+    const matchedUser = liveUsers.find((u) => u.code && u.code.trim() === clean);
     if (matchedUser) {
-      const user = {
+      const codeStatus = liveAccessCodes.find((ac) => ac.userId === matchedUser.id);
+      if (codeStatus && codeStatus.active === false) {
+        setPinError('Este código de acesso está bloqueado no banco de dados.');
+        triggerToast('Código de acesso bloqueado pelo administrador.', 'error');
+        return;
+      }
+      completeOperatorLogin({
         id: matchedUser.id,
         name: matchedUser.name,
         role: matchedUser.role,
@@ -380,50 +492,35 @@ export default function App() {
           Array.isArray(matchedUser.modules) && matchedUser.modules.length > 0
             ? matchedUser.modules
             : ['dashboard', 'agenda', 'patients']
-      };
-      setAuthenticatedUser(user);
-      try {
-        sessionStorage.setItem('sttudio_authenticated_user', JSON.stringify(user));
-      } catch (err) {}
-      triggerToast(`Acesso autorizado: ${matchedUser.name}`, 'success');
-      setPinInput('');
-      setPinError('');
+      });
       return;
     }
 
-    const adminRecord = users.find((u) => u.id === 'usr-admin');
-    const principalRecord = users.find((u) => u.id === 'usr-1');
+    const adminRecord = liveUsers.find((u) => u.id === 'usr-admin');
+    const principalRecord = liveUsers.find((u) => u.id === 'usr-1');
 
     if (clean === '6945' && !(adminRecord?.code && adminRecord.code.trim())) {
-      const user = {
+      completeOperatorLogin({
         id: 'usr-admin',
         name: 'Administrador',
         role: 'Administrador Geral',
         code: '6945',
         modules: ALL_MODULE_IDS
-      };
-      setAuthenticatedUser(user);
-      try {
-        sessionStorage.setItem('sttudio_authenticated_user', JSON.stringify(user));
-      } catch (err) {}
-      triggerToast('Acesso autorizado: Administrador', 'success');
-      setPinInput('');
-      setPinError('');
+      });
     } else if (clean === '5665' && !(principalRecord?.code && principalRecord.code.trim())) {
-      const user = {
+      const principalCodeStatus = liveAccessCodes.find((ac) => ac.userId === 'usr-1');
+      if (principalCodeStatus && principalCodeStatus.active === false) {
+        setPinError('Este código de acesso está bloqueado no banco de dados.');
+        triggerToast('Código de acesso bloqueado pelo administrador.', 'error');
+        return;
+      }
+      completeOperatorLogin({
         id: 'usr-1',
         name: CLINIC_INFO.dentistName,
         role: `Cirurgiã-Dentista • ${CLINIC_INFO.dentistCro} (Principal)`,
         code: '5665',
         modules: ALL_MODULE_IDS
-      };
-      setAuthenticatedUser(user);
-      try {
-        sessionStorage.setItem('sttudio_authenticated_user', JSON.stringify(user));
-      } catch (err) {}
-      triggerToast(`Acesso autorizado: ${CLINIC_INFO.dentistName}`, 'success');
-      setPinInput('');
-      setPinError('');
+      });
     } else {
       setPinError('Senha ou código de acesso não reconhecido. Verifique e tente novamente.');
       triggerToast('Senha ou código de acesso incorreto.', 'error');
@@ -594,7 +691,22 @@ export default function App() {
       setUsers((prev) =>
         prev.map((u) => (u.id === editingUserId ? { ...u, ...updatedUser } : u))
       );
-      runCloudTask((fbUser) => fsSaveUser(fbUser, updatedUser));
+      setAccessCodes((prev) => {
+        const exists = prev.some((ac) => ac.userId === editingUserId);
+        if (!exists) return prev;
+        return prev.map((ac) =>
+          ac.userId === editingUserId
+            ? {
+                ...ac,
+                userName: cleanName,
+                role: newUserForm.role,
+                code: effectiveCode,
+                modules: newUserForm.modules
+              }
+            : ac
+        );
+      });
+      queueCloudOps([{ type: 'saveUser', label: 'Salvar usuário', args: [updatedUser] }]);
       if (
         authenticatedUser &&
         (authenticatedUser.id === editingUserId ||
@@ -627,7 +739,20 @@ export default function App() {
         modules: newUserForm.modules
       };
       setUsers((prev) => [...prev, created]);
-      runCloudTask((fbUser) => fsCreateUser(fbUser, created));
+      setAccessCodes((prev) => [
+        ...prev,
+        {
+          id: `ac-${created.id}`,
+          userId: created.id,
+          userName: created.name,
+          role: created.role,
+          code: created.code,
+          modules: created.modules,
+          active: true,
+          lastUsedAt: null
+        }
+      ]);
+      queueCloudOps([{ type: 'createUser', label: 'Criar usuário', args: [created] }]);
       setShowNewUserModal(false);
       setShowUserModalCode(false);
       setNewUserForm({ name: '', code: '', role: 'Dentista / Médico', modules: ['dashboard', 'agenda', 'patients'] });
@@ -679,7 +804,10 @@ export default function App() {
 
     const updatedUser = { ...targetUser, code: nextCode };
     setUsers((prev) => prev.map((u) => (u.id === targetUser.id ? updatedUser : u)));
-    runCloudTask((fbUser) => fsSaveUser(fbUser, updatedUser));
+    setAccessCodes((prev) =>
+      prev.map((ac) => (ac.userId === targetUser.id ? { ...ac, code: nextCode } : ac))
+    );
+    queueCloudOps([{ type: 'saveUser', label: 'Alterar senha', args: [updatedUser] }]);
 
     if (
       authenticatedUser &&
@@ -699,6 +827,62 @@ export default function App() {
     triggerToast(`Senha de acesso de ${targetUser.name} alterada com sucesso!`, 'success');
   };
 
+  const handleToggleAccessCodeActive = (usr) => {
+    if (!usr || usr.id === 'usr-admin') {
+      triggerToast('O código do Administrador Geral não pode ser bloqueado.', 'error');
+      return;
+    }
+    if (
+      authenticatedUser &&
+      (authenticatedUser.id === usr.id ||
+        (!authenticatedUser.id && authenticatedUser.name === usr.name))
+    ) {
+      triggerToast('Não é possível bloquear o código do operador conectado agora.', 'error');
+      return;
+    }
+    const existingCode = accessCodes.find((ac) => ac.userId === usr.id);
+    const nextActive = existingCode ? existingCode.active === false : false;
+
+    setAccessCodes((prev) => {
+      if (prev.some((ac) => ac.userId === usr.id)) {
+        return prev.map((ac) => (ac.userId === usr.id ? { ...ac, active: nextActive } : ac));
+      }
+      return [
+        ...prev,
+        {
+          id: `ac-${usr.id}`,
+          userId: usr.id,
+          userName: usr.name,
+          role: usr.role,
+          code: usr.code || '',
+          modules: usr.modules || ['dashboard'],
+          active: nextActive,
+          lastUsedAt: null
+        }
+      ];
+    });
+
+    queueCloudOps([
+      existingCode
+        ? {
+            type: 'toggleAccessCodeActive',
+            label: 'Alterar status do código de acesso',
+            args: [usr.id, nextActive]
+          }
+        : {
+            type: 'saveAccessCode',
+            label: 'Salvar código de acesso',
+            args: [{ ...usr, userId: usr.id, active: nextActive }]
+          }
+    ]);
+    triggerToast(
+      nextActive
+        ? `Código de acesso de ${usr.name} reativado no banco.`
+        : `Código de acesso de ${usr.name} bloqueado no banco.`,
+      'info'
+    );
+  };
+
   const handleDeleteUser = (userId) => {
     const target = users.find((u) => u.id === userId);
     if (userId === 'usr-admin') {
@@ -714,7 +898,8 @@ export default function App() {
       return;
     }
     setUsers((prev) => prev.filter((u) => u.id !== userId));
-    runCloudTask((fbUser) => fsDeleteUser(fbUser, userId));
+    setAccessCodes((prev) => prev.filter((ac) => ac.userId !== userId));
+    queueCloudOps([{ type: 'deleteUser', label: 'Remover usuário', args: [userId] }]);
     triggerToast('Usuário removido.', 'info');
   };
 
@@ -850,25 +1035,134 @@ export default function App() {
 
   const triggerToast = useCallback((msg, type = 'success') => {
     setToast({ msg, type });
-    setTimeout(() => setToast(null), 3500);
+    setTimeout(() => setToast(null), 4000);
   }, []);
 
-  const runCloudTask = useCallback(
-    async (taskFn) => {
-      if (!ensureValidFirebaseUser(firebaseUser)) return;
+  const persistPendingQueue = useCallback((nextQueue) => {
+    const safeList = Array.isArray(nextQueue) ? nextQueue : [];
+    pendingSyncOpsRef.current = safeList;
+    setPendingSyncOps(safeList);
+    try {
+      localStorage.setItem(PENDING_SYNC_STORAGE_KEY, JSON.stringify(safeList));
+    } catch (err) {
+      console.warn('Não foi possível gravar fila local de sincronização:', err);
+    }
+  }, []);
+
+  const flushPendingSyncOps = useCallback(
+    async (fbUserOverride) => {
+      const targetUser = fbUserOverride || firebaseUser;
+      if (!ensureValidFirebaseUser(targetUser)) {
+        return { flushed: 0, remaining: pendingSyncOpsRef.current.length };
+      }
+      if (flushingQueueRef.current) {
+        return { flushed: 0, remaining: pendingSyncOpsRef.current.length };
+      }
+
+      let remaining = [...pendingSyncOpsRef.current];
+      if (remaining.length === 0) {
+        setLastCloudErrorMsg('');
+        return { flushed: 0, remaining: 0 };
+      }
+
+      flushingQueueRef.current = true;
+      setCloudSyncing(true);
+      let flushedCount = 0;
+
       try {
-        await taskFn(firebaseUser);
-      } catch (err) {
-        const raw = err instanceof Error ? err.message : String(err || '');
-        if (raw.toLowerCase().includes('permission') || raw.toLowerCase().includes('insufficient')) {
-          setAsyncFatalError(err instanceof Error ? err : new Error(raw));
-        } else {
-          console.error('Erro ao sincronizar alteração online:', err);
-          triggerToast('Não foi possível salvar no banco online agora. Tente novamente.', 'error');
+        while (remaining.length > 0) {
+          const nextOp = remaining[0];
+          try {
+            await executeQueuedSyncOp(targetUser, nextOp);
+            flushedCount += 1;
+            remaining = remaining.slice(1);
+            persistPendingQueue(remaining);
+          } catch (err) {
+            const raw = err instanceof Error ? err.message : String(err || '');
+            if (raw.toLowerCase().includes('permission') || raw.toLowerCase().includes('insufficient')) {
+              setAsyncFatalError(err instanceof Error ? err : new Error(raw));
+            } else {
+              const label = nextOp?.label || 'alteração';
+              const msg = `Falha ao sincronizar "${label}" com o banco online. A alteração continua na fila.`;
+              setLastCloudErrorMsg(msg);
+              triggerToast(msg, 'error');
+            }
+            break;
+          }
+        }
+
+        if (remaining.length === 0 && flushedCount > 0) {
+          setLastCloudErrorMsg('');
+          triggerToast(
+            `${flushedCount} alteração(ões) pendente(s) sincronizada(s) com o banco online!`,
+            'success'
+          );
+        }
+      } finally {
+        flushingQueueRef.current = false;
+        setCloudSyncing(false);
+      }
+
+      return { flushed: flushedCount, remaining: remaining.length };
+    },
+    [firebaseUser, persistPendingQueue, triggerToast]
+  );
+
+  const queueCloudOps = useCallback(
+    async (opsList) => {
+      const list = (Array.isArray(opsList) ? opsList : [opsList])
+        .filter((op) => op && op.type)
+        .map((op, idx) => ({
+          id: `op-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+          type: op.type,
+          label: op.label || 'Alteração',
+          args: Array.isArray(op.args) ? op.args : [],
+          createdAt: new Date().toISOString()
+        }));
+
+      if (list.length === 0) return true;
+
+      if (!ensureValidFirebaseUser(firebaseUser)) {
+        persistPendingQueue([...pendingSyncOpsRef.current, ...list]);
+        const offlineMsg =
+          'Atenção: alteração salva só neste dispositivo. Conecte o banco online para gravar na nuvem.';
+        setLastCloudErrorMsg(offlineMsg);
+        setTimeout(() => {
+          triggerToast(offlineMsg, 'error');
+        }, 60);
+        return false;
+      }
+
+      for (let i = 0; i < list.length; i++) {
+        const op = list[i];
+        try {
+          await executeQueuedSyncOp(firebaseUser, op);
+        } catch (err) {
+          const raw = err instanceof Error ? err.message : String(err || '');
+          if (raw.toLowerCase().includes('permission') || raw.toLowerCase().includes('insufficient')) {
+            setAsyncFatalError(err instanceof Error ? err : new Error(raw));
+          } else {
+            const notSent = list.slice(i);
+            persistPendingQueue([...pendingSyncOpsRef.current, ...notSent]);
+            const errMsg = `Não foi possível salvar "${op.label}" online agora. Alteração guardada na fila para reenvio.`;
+            setLastCloudErrorMsg(errMsg);
+            console.error('Erro ao sincronizar alteração online:', err);
+            setTimeout(() => {
+              triggerToast(errMsg, 'error');
+            }, 60);
+          }
+          return false;
         }
       }
+
+      if (pendingSyncOpsRef.current.length > 0) {
+        flushPendingSyncOps(firebaseUser);
+      } else {
+        setLastCloudErrorMsg('');
+      }
+      return true;
     },
-    [firebaseUser, triggerToast]
+    [firebaseUser, flushPendingSyncOps, persistPendingQueue, triggerToast]
   );
 
   const activateGoogleOperatorSession = useCallback(
@@ -914,7 +1208,10 @@ export default function App() {
     try {
       const result = await signInWithGoogleClinic();
       if (result?.user) {
-        activateGoogleOperatorSession(result.user, users);
+        setFirebaseUser(result.user);
+        if (!authenticatedUser) {
+          activateGoogleOperatorSession(result.user, users);
+        }
         triggerToast(`Conectado online com ${result.user.email || 'Google'}!`, 'success');
       }
     } catch (err) {
@@ -972,7 +1269,7 @@ export default function App() {
     const initOnline = async () => {
       setCloudSyncing(true);
       try {
-        const workspace = await loadOrInitClinicWorkspace(firebaseUser, {
+        let workspace = await loadOrInitClinicWorkspace(firebaseUser, {
           clinicName: clinicNameRemote || CLINIC_INFO.name,
           lgpdAcceptance: systemLgpdAcceptance,
           dentists: INITIAL_DENTISTS,
@@ -982,10 +1279,27 @@ export default function App() {
         });
         if (cancelled) return;
 
+        if (pendingSyncOpsRef.current.length > 0) {
+          const flushRes = await flushPendingSyncOps(firebaseUser);
+          if (cancelled) return;
+          if (flushRes.flushed > 0) {
+            workspace = await loadOrInitClinicWorkspace(firebaseUser, {
+              clinicName: clinicNameRemote || CLINIC_INFO.name,
+              lgpdAcceptance: systemLgpdAcceptance,
+              dentists: INITIAL_DENTISTS,
+              users: DEFAULT_USERS_LIST,
+              procedures: DEFAULT_PROCEDURES,
+              fixedCosts: DEFAULT_FIXED_COSTS
+            });
+            if (cancelled) return;
+          }
+        }
+
         if (workspace.clinicName) setClinicNameRemote(workspace.clinicName);
         if (workspace.lgpdAcceptance) setSystemLgpdAcceptance(workspace.lgpdAcceptance);
         if (workspace.dentists?.length) setDentists(workspace.dentists);
         if (workspace.users?.length) setUsers(ensureBuiltInUsers(workspace.users));
+        if (Array.isArray(workspace.accessCodes)) setAccessCodes(workspace.accessCodes);
         if (workspace.procedures?.length) setProcedures(workspace.procedures);
         if (workspace.fixedCosts?.length) setFixedCosts(workspace.fixedCosts);
         setPatients(workspace.patients || []);
@@ -994,6 +1308,9 @@ export default function App() {
         setPaidCommissions(workspace.paidCommissions || {});
         setRemoteTemplates(workspace.documentTemplates || []);
         setIsCloudSyncActive(true);
+        if (pendingSyncOpsRef.current.length === 0) {
+          setLastCloudErrorMsg('');
+        }
 
         unsubCollections = subscribeClinicCollections(firebaseUser, {
           onWorkspace: (ws) => {
@@ -1005,6 +1322,9 @@ export default function App() {
           },
           onUsers: (items) => {
             if (items.length > 0) setUsers(ensureBuiltInUsers(items));
+          },
+          onAccessCodes: (items) => {
+            setAccessCodes(items);
           },
           onProcedures: (items) => {
             if (items.length > 0) setProcedures(items);
@@ -1033,7 +1353,14 @@ export default function App() {
         });
       } catch (err) {
         if (!cancelled) {
-          setAsyncFatalError(err instanceof Error ? err : new Error(String(err)));
+          const raw = err instanceof Error ? err.message : String(err || '');
+          if (raw.toLowerCase().includes('permission') || raw.toLowerCase().includes('insufficient')) {
+            setAsyncFatalError(err instanceof Error ? err : new Error(raw));
+          } else {
+            const msg = 'Não foi possível conectar ao banco online agora. Alterações seguem na fila local.';
+            setLastCloudErrorMsg(msg);
+            triggerToast(msg, 'error');
+          }
         }
       } finally {
         if (!cancelled) setCloudSyncing(false);
@@ -1259,7 +1586,13 @@ export default function App() {
       prev.map((d) => (d.id === dentistId ? { ...d, commissionRate: num } : d))
     );
     if (persist) {
-      runCloudTask((fbUser) => fsUpdateDentist(fbUser, dentistId, { commissionRate: num }));
+      queueCloudOps([
+        {
+          type: 'updateDentist',
+          label: 'Atualizar comissão do profissional',
+          args: [dentistId, { commissionRate: num }]
+        }
+      ]);
       triggerToast(`Percentual de comissão atualizado para ${num}%.`);
     }
   };
@@ -1292,14 +1625,25 @@ export default function App() {
 
     setTransactions((prev) => [commissionTx, ...prev]);
 
-    runCloudTask(async (fbUser) => {
-      await fsCreatePaidCommission(fbUser, key, {
-        ...paidInfo,
-        dentistId: item.dentist.id,
-        monthKey: commissionMonth
-      });
-      await fsCreateTransaction(fbUser, commissionTx);
-    });
+    queueCloudOps([
+      {
+        type: 'createPaidCommission',
+        label: 'Registrar comissão paga',
+        args: [
+          key,
+          {
+            ...paidInfo,
+            dentistId: item.dentist.id,
+            monthKey: commissionMonth
+          }
+        ]
+      },
+      {
+        type: 'createTransaction',
+        label: 'Lançar saída da comissão no caixa',
+        args: [commissionTx]
+      }
+    ]);
 
     triggerToast(`Comissão de ${formatBRL(item.totalCommission)} paga e lançada como saída no caixa!`);
   };
@@ -1335,9 +1679,13 @@ export default function App() {
         };
       })
     );
-    runCloudTask((fbUser) =>
-      fsUpdatePatientAnamnesis(fbUser, patientId, updatedAnamnesis, derivedAlerts)
-    );
+    queueCloudOps([
+      {
+        type: 'updatePatientAnamnesis',
+        label: 'Salvar anamnese do paciente',
+        args: [patientId, updatedAnamnesis, derivedAlerts]
+      }
+    ]);
     triggerToast('Ficha clínica de anamnese e alertas salvos no prontuário!');
   };
 
@@ -1389,21 +1737,37 @@ export default function App() {
     );
 
     if (mode === 'budget') {
-      runCloudTask((fbUser) =>
-        fsUpdateBudgetSignature(fbUser, patientId, itemId, {
-          authorizationSignatureUrl: dataUrl,
-          authorizedAt: nowIso,
-          authorizedBy: signerName
-        })
-      );
+      queueCloudOps([
+        {
+          type: 'updateBudgetSignature',
+          label: 'Salvar assinatura do orçamento',
+          args: [
+            patientId,
+            itemId,
+            {
+              authorizationSignatureUrl: dataUrl,
+              authorizedAt: nowIso,
+              authorizedBy: signerName
+            }
+          ]
+        }
+      ]);
     } else {
-      runCloudTask((fbUser) =>
-        fsUpdateEvolutionSignature(fbUser, patientId, itemId, {
-          signatureDataUrl: dataUrl,
-          signedAt: nowIso,
-          signedBy: signerName
-        })
-      );
+      queueCloudOps([
+        {
+          type: 'updateEvolutionSignature',
+          label: 'Salvar assinatura do procedimento',
+          args: [
+            patientId,
+            itemId,
+            {
+              signatureDataUrl: dataUrl,
+              signedAt: nowIso,
+              signedBy: signerName
+            }
+          ]
+        }
+      ]);
     }
 
     triggerToast(
@@ -1424,7 +1788,13 @@ export default function App() {
     try {
       localStorage.setItem('sttudio_system_lgpd_v1', JSON.stringify(payload));
     } catch (e) {}
-    runCloudTask((fbUser) => fsSaveWorkspaceLgpd(fbUser, payload));
+    queueCloudOps([
+      {
+        type: 'saveWorkspaceLgpd',
+        label: 'Salvar aceite LGPD',
+        args: [payload]
+      }
+    ]);
     triggerToast('Termo de Sigilo Local & TCLE do sistema aceito e registrado.');
   };
 
@@ -1594,15 +1964,27 @@ export default function App() {
         method: 'PIX / Cartão'
       };
       setTransactions((prev) => [closedTx, ...prev]);
-      runCloudTask(async (fbUser) => {
-        await fsUpdateBudgetStatus(fbUser, patientId, budget.id, newStatus, finalClosed, computedDiscount);
-        await fsCreateTransaction(fbUser, closedTx);
-      });
+      queueCloudOps([
+        {
+          type: 'updateBudgetStatus',
+          label: 'Fechar orçamento',
+          args: [patientId, budget.id, newStatus, finalClosed, computedDiscount]
+        },
+        {
+          type: 'createTransaction',
+          label: 'Lançar orçamento no caixa',
+          args: [closedTx]
+        }
+      ]);
       triggerToast(`Orçamento marcado como FECHADO por ${formatBRL(finalClosed)} e lançado no caixa!`);
     } else {
-      runCloudTask((fbUser) =>
-        fsUpdateBudgetStatus(fbUser, patientId, budget.id, newStatus, finalClosed, computedDiscount)
-      );
+      queueCloudOps([
+        {
+          type: 'updateBudgetStatus',
+          label: 'Atualizar status do orçamento',
+          args: [patientId, budget.id, newStatus, finalClosed, computedDiscount]
+        }
+      ]);
       triggerToast(`Status do orçamento alterado para "${newStatus}".`);
     }
 
@@ -1620,7 +2002,13 @@ export default function App() {
       prev.map((fc) => (fc.id === id ? { ...fc, amount: num } : fc))
     );
     if (persist) {
-      runCloudTask((fbUser) => fsUpdateFixedCostAmount(fbUser, id, num));
+      queueCloudOps([
+        {
+          type: 'updateFixedCostAmount',
+          label: 'Atualizar custo fixo',
+          args: [id, num]
+        }
+      ]);
     }
   };
 
@@ -1635,14 +2023,26 @@ export default function App() {
       amount: amt
     };
     setFixedCosts((prev) => [...prev, createdCost]);
-    runCloudTask((fbUser) => fsCreateFixedCost(fbUser, createdCost));
+    queueCloudOps([
+      {
+        type: 'createFixedCost',
+        label: 'Adicionar custo fixo',
+        args: [createdCost]
+      }
+    ]);
     setNewFixedCostForm({ name: '', category: 'Outros', amount: '' });
     triggerToast('Custo fixo adicionado à estrutura mensal!');
   };
 
   const handleDeleteFixedCost = (id) => {
     setFixedCosts((prev) => prev.filter((fc) => fc.id !== id));
-    runCloudTask((fbUser) => fsDeleteFixedCost(fbUser, id));
+    queueCloudOps([
+      {
+        type: 'deleteFixedCost',
+        label: 'Remover custo fixo',
+        args: [id]
+      }
+    ]);
     triggerToast('Custo fixo removido.', 'info');
   };
 
@@ -1661,7 +2061,13 @@ export default function App() {
     }));
 
     setTransactions((prev) => [...newEntries, ...prev]);
-    runCloudTask((fbUser) => fsCreateTransactionsBatch(fbUser, newEntries));
+    queueCloudOps([
+      {
+        type: 'createTransactionsBatch',
+        label: 'Lançar custos fixos do mês',
+        args: [newEntries]
+      }
+    ]);
 
     triggerToast(
       `Custos fixos mensais (${formatBRL(totalMonthlyFixedCosts)}) lançados no fluxo de caixa!`
@@ -1716,7 +2122,13 @@ export default function App() {
     setProcedures((prev) =>
       prev.map((p) => (p.id === procId ? { ...p, price: parsed } : p))
     );
-    runCloudTask((fbUser) => fsUpdateProcedure(fbUser, procId, { price: parsed }));
+    queueCloudOps([
+      {
+        type: 'updateProcedure',
+        label: 'Atualizar preço do procedimento',
+        args: [procId, { price: parsed }]
+      }
+    ]);
     setEditingPriceId(null);
     triggerToast('Preço padrão atualizado com sucesso!');
   };
@@ -1739,7 +2151,13 @@ export default function App() {
       )
     );
     if (persist) {
-      runCloudTask((fbUser) => fsUpdatePatientCustomPrices(fbUser, patientId, nextCustom));
+      queueCloudOps([
+        {
+          type: 'updatePatientCustomPrices',
+          label: 'Atualizar tabela personalizada do paciente',
+          args: [patientId, nextCustom]
+        }
+      ]);
       triggerToast('Tabela personalizada do paciente atualizada!');
     }
   };
@@ -1757,7 +2175,13 @@ export default function App() {
         pat.id === selectedPatient.id ? { ...pat, odontogram: nextOdonto } : pat
       )
     );
-    runCloudTask((fbUser) => fsUpdatePatientOdontogram(fbUser, selectedPatient.id, nextOdonto));
+    queueCloudOps([
+      {
+        type: 'updatePatientOdontogram',
+        label: 'Atualizar odontograma',
+        args: [selectedPatient.id, nextOdonto]
+      }
+    ]);
     triggerToast(`Elemento ${toothNumber} marcado como "${TOOTH_STATUS_META[statusKey].label}".`);
   };
 
@@ -1785,7 +2209,13 @@ export default function App() {
       attachments: []
     };
     setPatients((prev) => [newPat, ...prev]);
-    runCloudTask((fbUser) => fsCreatePatient(fbUser, newPat));
+    queueCloudOps([
+      {
+        type: 'createPatient',
+        label: `Cadastrar paciente ${newPat.name}`,
+        args: [newPat]
+      }
+    ]);
     setSelectedPatientId(newPat.id);
     setShowNewPatientModal(false);
     setNewPatientForm({ name: '', cpf: '', phone: '', birthDate: '1990-01-01', email: '' });
@@ -1837,7 +2267,13 @@ export default function App() {
           : pat
       )
     );
-    runCloudTask((fbUser) => fsCreateBudget(fbUser, selectedPatient.id, createdBudget));
+    queueCloudOps([
+      {
+        type: 'createBudget',
+        label: 'Criar orçamento',
+        args: [selectedPatient.id, createdBudget]
+      }
+    ]);
     setShowNewBudgetModal(false);
     setNewBudgetTitle('');
     setNewBudgetItems([]);
@@ -1871,10 +2307,18 @@ export default function App() {
           : pat
       )
     );
-    runCloudTask(async (fbUser) => {
-      await fsCreateEvolution(fbUser, selectedPatient.id, createdEvo);
-      await fsUpdatePatientLastVisit(fbUser, selectedPatient.id, createdEvo.date);
-    });
+    queueCloudOps([
+      {
+        type: 'createEvolution',
+        label: 'Registrar evolução clínica',
+        args: [selectedPatient.id, createdEvo]
+      },
+      {
+        type: 'updatePatientLastVisit',
+        label: 'Atualizar última consulta do paciente',
+        args: [selectedPatient.id, createdEvo.date]
+      }
+    ]);
     setShowNewEvolutionModal(false);
     setNewEvolutionForm({
       date: todayIso,
@@ -1913,7 +2357,13 @@ export default function App() {
             : pat
         )
       );
-      runCloudTask((fbUser) => fsCreateAttachment(fbUser, selectedPatient.id, newAttachment));
+      queueCloudOps([
+        {
+          type: 'createAttachment',
+          label: `Anexar arquivo ${file.name}`,
+          args: [selectedPatient.id, newAttachment]
+        }
+      ]);
       setAttachmentNotesInput('');
       if (fileInputRef.current) fileInputRef.current.value = '';
       triggerToast(`Arquivo "${file.name}" anexado com sucesso!`);
@@ -1956,7 +2406,13 @@ export default function App() {
     setAppointments((prev) =>
       prev.map((apt) => (apt.id === aptId ? { ...apt, status: nextStatus } : apt))
     );
-    runCloudTask((fbUser) => fsUpdateAppointmentStatus(fbUser, aptId, nextStatus));
+    queueCloudOps([
+      {
+        type: 'updateAppointmentStatus',
+        label: 'Atualizar status do agendamento',
+        args: [aptId, nextStatus]
+      }
+    ]);
     triggerToast(`Consulta de ${target.patientName}: ${nextStatus}`);
   };
 
@@ -1964,7 +2420,13 @@ export default function App() {
     setAppointments((prev) =>
       prev.map((apt) => (apt.id === aptId ? { ...apt, time: newTime } : apt))
     );
-    runCloudTask((fbUser) => fsUpdateAppointmentTime(fbUser, aptId, newTime));
+    queueCloudOps([
+      {
+        type: 'updateAppointmentTime',
+        label: 'Reagendar horário da consulta',
+        args: [aptId, newTime]
+      }
+    ]);
     triggerToast(`Agendamento reagendado com sucesso para as ${newTime}!`);
   };
 
@@ -1989,7 +2451,13 @@ export default function App() {
     };
 
     setAppointments((prev) => [...prev, created]);
-    runCloudTask((fbUser) => fsCreateAppointment(fbUser, created));
+    queueCloudOps([
+      {
+        type: 'createAppointment',
+        label: `Agendar consulta de ${pat.name}`,
+        args: [created]
+      }
+    ]);
     setShowNewAptModal(false);
     triggerToast(`Agendamento criado para ${pat.name} às ${created.time}!`);
   };
@@ -2015,7 +2483,13 @@ export default function App() {
     };
 
     setTransactions((prev) => [created, ...prev]);
-    runCloudTask((fbUser) => fsCreateTransaction(fbUser, created));
+    queueCloudOps([
+      {
+        type: 'createTransaction',
+        label: 'Registrar lançamento financeiro',
+        args: [created]
+      }
+    ]);
     setShowNewTransactionModal(false);
     setNewTransactionForm({
       date: todayIso,
@@ -2045,7 +2519,13 @@ export default function App() {
         price: priceNum
       };
       setProcedures((prev) => [...prev, created]);
-      runCloudTask((fbUser) => fsCreateProcedure(fbUser, created));
+      queueCloudOps([
+        {
+          type: 'createProcedure',
+          label: 'Criar procedimento',
+          args: [created]
+        }
+      ]);
       triggerToast('Novo procedimento adicionado à tabela!');
     } else {
       const updatedFields = {
@@ -2058,7 +2538,13 @@ export default function App() {
       setProcedures((prev) =>
         prev.map((p) => (p.id === editingProcedureModal.id ? { ...p, ...updatedFields } : p))
       );
-      runCloudTask((fbUser) => fsUpdateProcedure(fbUser, editingProcedureModal.id, updatedFields));
+      queueCloudOps([
+        {
+          type: 'updateProcedure',
+          label: 'Atualizar procedimento',
+          args: [editingProcedureModal.id, updatedFields]
+        }
+      ]);
       triggerToast('Procedimento atualizado!');
     }
     setEditingProcedureModal(null);
@@ -2396,11 +2882,21 @@ export default function App() {
 
               <button
                 type="submit"
-                className="w-full mt-2 py-3.5 px-4 min-h-[46px] rounded-xl bg-[#261c1a] hover:bg-[#722637] text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-xs active:scale-[0.99]"
+                disabled={cloudSyncing}
+                className="w-full mt-2 py-3.5 px-4 min-h-[46px] rounded-xl bg-[#261c1a] hover:bg-[#722637] text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-xs active:scale-[0.99] disabled:opacity-60"
               >
-                <Key className="w-4 h-4 text-[#e6cdd0] -rotate-45" />
-                <span>Entrar no sistema</span>
-                <ArrowRight className="w-4 h-4 text-[#e6cdd0]" />
+                {cloudSyncing ? (
+                  <>
+                    <RefreshCw className="w-4 h-4 animate-spin text-[#e6cdd0]" />
+                    <span>Conectando banco e entrando...</span>
+                  </>
+                ) : (
+                  <>
+                    <Key className="w-4 h-4 text-[#e6cdd0] -rotate-45" />
+                    <span>Entrar no sistema</span>
+                    <ArrowRight className="w-4 h-4 text-[#e6cdd0]" />
+                  </>
+                )}
               </button>
             </form>
 
@@ -2408,8 +2904,13 @@ export default function App() {
               {firebaseUser ? (
                 <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2 rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-2 text-xs text-emerald-800">
-                    <span className="truncate font-semibold">
-                      Banco Online: {firebaseUser.email}
+                    <span className="truncate font-semibold flex items-center gap-1.5">
+                      <Cloud className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                      <span className="truncate">
+                        {isCloudSyncActive
+                          ? `Banco conectado automaticamente (${firebaseUser.email})`
+                          : `Conectando banco online (${firebaseUser.email})...`}
+                      </span>
                     </span>
                     <button
                       type="button"
@@ -2429,21 +2930,26 @@ export default function App() {
                   </button>
                 </div>
               ) : (
-                <button
-                  type="button"
-                  onClick={handleGoogleClinicLogin}
-                  disabled={cloudSyncing}
-                  className="w-full py-2.5 px-4 min-h-[42px] rounded-xl border border-[var(--border-control)] bg-[#faf7f7] hover:bg-[#f4eaec] text-[var(--ink-primary)] font-semibold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60"
-                >
-                  {cloudSyncing ? (
-                    <RefreshCw className="w-4 h-4 animate-spin text-[#722637]" />
-                  ) : (
-                    <Cloud className="w-4 h-4 text-[#722637]" />
-                  )}
-                  <span>
-                    {cloudSyncing ? 'Conectando banco online...' : 'Continuar com Google (Banco Online)'}
-                  </span>
-                </button>
+                <div className="space-y-2">
+                  <p className="text-[11px] text-[var(--ink-secondary)] text-center leading-relaxed">
+                    Ao entrar com seu código pessoal, o banco de dados online se conecta automaticamente.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={handleGoogleClinicLogin}
+                    disabled={cloudSyncing}
+                    className="w-full py-2.5 px-4 min-h-[42px] rounded-xl border border-[var(--border-control)] bg-[#faf7f7] hover:bg-[#f4eaec] text-[var(--ink-primary)] font-semibold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60"
+                  >
+                    {cloudSyncing ? (
+                      <RefreshCw className="w-4 h-4 animate-spin text-[#722637]" />
+                    ) : (
+                      <Cloud className="w-4 h-4 text-[#722637]" />
+                    )}
+                    <span>
+                      {cloudSyncing ? 'Conectando banco online...' : 'Conectar conta Google agora (opcional)'}
+                    </span>
+                  </button>
+                </div>
               )}
 
               {cloudAuthError && (
@@ -2459,6 +2965,15 @@ export default function App() {
                       Abrir em nova aba
                     </a>
                   )}
+                </div>
+              )}
+
+              {pendingSyncOps.length > 0 && (
+                <div className="rounded-xl bg-amber-50 border border-amber-300 px-3 py-2 text-xs text-amber-950 flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                  <span>
+                    <strong className="font-mono-tabular">{pendingSyncOps.length}</strong> alteração(ões) local(is) aguardando conexão para subir ao banco online.
+                  </span>
                 </div>
               )}
 
@@ -2575,20 +3090,38 @@ export default function App() {
         <div className="p-4 border-t border-[#3a2b28] space-y-3">
           {/* STATUS BANCO ONLINE */}
           {ensureValidFirebaseUser(firebaseUser) ? (
-            <div className="px-3 py-2 rounded-xl bg-emerald-950/60 border border-emerald-700/40 flex items-center justify-between gap-2 text-[11px] text-emerald-200">
-              <span className="flex items-center gap-1.5 truncate font-semibold">
-                <Cloud className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                <span className="truncate">
-                  {cloudSyncing ? 'Sincronizando...' : isCloudSyncActive ? 'Banco Online Ativo' : 'Conectando...'}
+            <div className="px-3 py-2 rounded-xl bg-emerald-950/60 border border-emerald-700/40 space-y-1.5 text-[11px] text-emerald-200">
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 truncate font-semibold">
+                  <Cloud className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  <span className="truncate">
+                    {cloudSyncing
+                      ? 'Sincronizando...'
+                      : pendingSyncOps.length > 0
+                        ? `${pendingSyncOps.length} pendente(s)`
+                        : isCloudSyncActive
+                          ? 'Banco Online Ativo'
+                          : 'Conectando...'}
+                  </span>
                 </span>
-              </span>
-              <button
-                type="button"
-                onClick={handleDisconnectGoogle}
-                className="text-[10px] text-emerald-300 hover:text-white underline shrink-0 cursor-pointer"
-              >
-                Desconectar
-              </button>
+                <button
+                  type="button"
+                  onClick={handleDisconnectGoogle}
+                  className="text-[10px] text-emerald-300 hover:text-white underline shrink-0 cursor-pointer"
+                >
+                  Desconectar
+                </button>
+              </div>
+              {pendingSyncOps.length > 0 && !cloudSyncing && (
+                <button
+                  type="button"
+                  onClick={() => flushPendingSyncOps(firebaseUser)}
+                  className="w-full py-1 px-2 rounded-lg bg-amber-500/20 border border-amber-400/50 text-amber-200 hover:bg-amber-500/30 text-[10px] font-semibold flex items-center justify-center gap-1 cursor-pointer"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  <span>Sincronizar pendentes</span>
+                </button>
+              )}
             </div>
           ) : (
             <button
@@ -2598,7 +3131,13 @@ export default function App() {
               className="w-full flex items-center justify-center gap-2 py-2 px-3 rounded-xl bg-[#722637] hover:bg-[#8b3045] text-white text-xs font-semibold transition-colors cursor-pointer disabled:opacity-60"
             >
               <Cloud className="w-3.5 h-3.5 shrink-0" />
-              <span>{cloudSyncing ? 'Conectando...' : 'Conectar Banco Online'}</span>
+              <span>
+                {cloudSyncing
+                  ? 'Conectando...'
+                  : pendingSyncOps.length > 0
+                    ? `Conectar e Sincronizar (${pendingSyncOps.length})`
+                    : 'Conectar Banco Online'}
+              </span>
             </button>
           )}
 
@@ -2763,6 +3302,55 @@ export default function App() {
 
         {/* ÁREA DE CONTEÚDO DAS ABAS */}
         <main className="flex-1 p-3 sm:p-8 max-w-7xl w-full mx-auto space-y-6">
+          {(!ensureValidFirebaseUser(firebaseUser) || pendingSyncOps.length > 0 || lastCloudErrorMsg) && (
+            <div
+              role="alert"
+              className="rounded-xl border border-amber-300 bg-amber-50/90 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-amber-950"
+            >
+              <div className="flex items-start gap-2.5 min-w-0">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <div className="text-xs leading-relaxed min-w-0">
+                  <p className="font-semibold">
+                    {!ensureValidFirebaseUser(firebaseUser)
+                      ? 'Banco de dados online desconectado'
+                      : pendingSyncOps.length > 0
+                        ? `Atenção: ${pendingSyncOps.length} alteração(ões) aguardando envio para o banco online`
+                        : 'Aviso de sincronização com o banco online'}
+                  </p>
+                  <p className="text-amber-900">
+                    {!ensureValidFirebaseUser(firebaseUser)
+                      ? pendingSyncOps.length > 0
+                        ? `Você possui ${pendingSyncOps.length} alteração(ões) salva(s) apenas neste dispositivo. Conecte sua conta Google para enviar tudo para a nuvem.`
+                        : 'Conecte sua conta Google para que todas as alterações fiquem salvas no banco online.'
+                      : lastCloudErrorMsg ||
+                        'Clique no botão ao lado para concluir a gravação das alterações pendentes no banco online.'}
+                  </p>
+                </div>
+              </div>
+              {!ensureValidFirebaseUser(firebaseUser) ? (
+                <button
+                  type="button"
+                  onClick={handleGoogleClinicLogin}
+                  disabled={cloudSyncing}
+                  className="shrink-0 inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#722637] hover:bg-[#5a1d2b] text-white text-xs font-semibold transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  <Cloud className="w-3.5 h-3.5" />
+                  <span>{cloudSyncing ? 'Conectando...' : 'Conectar e Sincronizar'}</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => flushPendingSyncOps(firebaseUser)}
+                  disabled={cloudSyncing}
+                  className="shrink-0 inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-amber-900 hover:bg-amber-950 text-white text-xs font-semibold transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${cloudSyncing ? 'animate-spin' : ''}`} />
+                  <span>{cloudSyncing ? 'Sincronizando...' : 'Sincronizar Agora'}</span>
+                </button>
+              )}
+            </div>
+          )}
+
           {activeTab === 'operations' && (
             <Suspense
               fallback={
@@ -2778,14 +3366,32 @@ export default function App() {
                 remoteTemplates={remoteTemplates}
                 remoteClinicName={clinicNameRemote}
                 onSaveRemoteTemplate={(tpl) =>
-                  runCloudTask((fbUser) => fsSaveDocumentTemplate(fbUser, tpl))
+                  queueCloudOps([
+                    {
+                      type: 'saveDocumentTemplate',
+                      label: 'Salvar modelo de documento',
+                      args: [tpl]
+                    }
+                  ])
                 }
                 onDeleteRemoteTemplate={(tplId) =>
-                  runCloudTask((fbUser) => fsDeleteDocumentTemplate(fbUser, tplId))
+                  queueCloudOps([
+                    {
+                      type: 'deleteDocumentTemplate',
+                      label: 'Excluir modelo de documento',
+                      args: [tplId]
+                    }
+                  ])
                 }
                 onSaveRemoteClinicName={(nextName) => {
                   setClinicNameRemote(nextName);
-                  runCloudTask((fbUser) => fsSaveWorkspaceClinicInfo(fbUser, nextName));
+                  queueCloudOps([
+                    {
+                      type: 'saveWorkspaceClinicInfo',
+                      label: 'Atualizar nome da clínica',
+                      args: [nextName]
+                    }
+                  ]);
                 }}
               />
             </Suspense>
@@ -4810,7 +5416,13 @@ export default function App() {
                                         item.id === tr.id ? { ...item, status: nextStatus } : item
                                       )
                                     );
-                                    runCloudTask((fbUser) => fsUpdateTransactionStatus(fbUser, tr.id, nextStatus));
+                                    queueCloudOps([
+                                      {
+                                        type: 'updateTransactionStatus',
+                                        label: 'Atualizar status do lançamento',
+                                        args: [tr.id, nextStatus]
+                                      }
+                                    ]);
                                     triggerToast('Status de pagamento atualizado!');
                                   }}
                                   className={`px-2.5 py-1 rounded-full text-xs font-bold cursor-pointer ${
@@ -5109,7 +5721,13 @@ export default function App() {
                               }
                               if (confirm(`Deseja excluir o profissional ${item.dentist.name}?`)) {
                                 setDentists((prev) => prev.filter((d) => d.id !== item.dentist.id));
-                                runCloudTask((fbUser) => fsDeleteDentist(fbUser, item.dentist.id));
+                                queueCloudOps([
+                                  {
+                                    type: 'deleteDentist',
+                                    label: 'Excluir profissional',
+                                    args: [item.dentist.id]
+                                  }
+                                ]);
                                 triggerToast('Profissional removido com sucesso.', 'info');
                               }
                             }}
@@ -5280,18 +5898,32 @@ export default function App() {
                       {users.map((usr) => {
                         const hasPassword = Boolean(usr.code && usr.code.trim());
                         const isProtectedAdmin = usr.id === 'usr-admin';
+                        const isCurrentOperator = Boolean(
+                          authenticatedUser &&
+                            (authenticatedUser.id === usr.id ||
+                              (!authenticatedUser.id && authenticatedUser.name === usr.name))
+                        );
+                        const accessRecord = accessCodes.find((ac) => ac.userId === usr.id);
+                        const isCodeActive = accessRecord ? accessRecord.active !== false : true;
+                        let lastUsedLabel = '';
+                        if (accessRecord?.lastUsedAt) {
+                          try {
+                            lastUsedLabel = new Date(accessRecord.lastUsedAt).toLocaleString('pt-BR', {
+                              dateStyle: 'short',
+                              timeStyle: 'short'
+                            });
+                          } catch {}
+                        }
                         return (
                           <tr key={usr.id} className="hover:bg-[var(--bg-subtle)]">
                             <td className="p-4 font-semibold text-[var(--ink-primary)]">
                               <div className="flex items-center gap-2">
                                 <span>{usr.name}</span>
-                                {authenticatedUser &&
-                                  (authenticatedUser.id === usr.id ||
-                                    (!authenticatedUser.id && authenticatedUser.name === usr.name)) && (
-                                    <span className="text-[10px] font-bold uppercase tracking-wide px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
-                                      Você
-                                    </span>
-                                  )}
+                                {isCurrentOperator && (
+                                  <span className="text-[10px] font-bold uppercase tracking-wide px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                    Você
+                                  </span>
+                                )}
                               </div>
                             </td>
                             <td className="p-4">
@@ -5300,22 +5932,50 @@ export default function App() {
                               </span>
                             </td>
                             <td className="p-4 whitespace-nowrap">
-                              <div className="flex items-center gap-2">
-                                <span
-                                  className={`inline-flex items-center gap-1 text-xs font-semibold ${
-                                    hasPassword ? 'text-emerald-700' : 'text-amber-700'
-                                  }`}
-                                >
-                                  <Lock className="w-3.5 h-3.5" />
-                                  {hasPassword ? 'Senha ativa' : 'Sem senha'}
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={() => openPasswordModal(usr.id)}
-                                  className="text-xs font-bold text-[#722637] hover:underline cursor-pointer"
-                                >
-                                  {hasPassword ? 'Trocar senha' : 'Definir senha'}
-                                </button>
+                              <div className="space-y-1">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span
+                                    className={`inline-flex items-center gap-1 text-xs font-semibold ${
+                                      !isCodeActive
+                                        ? 'text-rose-700'
+                                        : hasPassword
+                                          ? 'text-emerald-700'
+                                          : 'text-amber-700'
+                                    }`}
+                                  >
+                                    <Lock className="w-3.5 h-3.5" />
+                                    {!isCodeActive
+                                      ? 'Código bloqueado'
+                                      : hasPassword
+                                        ? 'Código ativo no banco'
+                                        : 'Sem código'}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => openPasswordModal(usr.id)}
+                                    className="text-xs font-bold text-[#722637] hover:underline cursor-pointer"
+                                  >
+                                    {hasPassword ? 'Trocar senha' : 'Definir senha'}
+                                  </button>
+                                  {!isProtectedAdmin && !isCurrentOperator && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleToggleAccessCodeActive(usr)}
+                                      className={`text-[11px] font-bold px-2 py-0.5 rounded border cursor-pointer transition-colors ${
+                                        isCodeActive
+                                          ? 'border-rose-200 text-rose-700 hover:bg-rose-50'
+                                          : 'border-emerald-200 text-emerald-700 hover:bg-emerald-50'
+                                      }`}
+                                    >
+                                      {isCodeActive ? 'Bloquear' : 'Ativar'}
+                                    </button>
+                                  )}
+                                </div>
+                                {lastUsedLabel && (
+                                  <p className="text-[11px] text-[var(--ink-muted)] font-mono-tabular">
+                                    Último acesso: {lastUsedLabel}
+                                  </p>
+                                )}
                               </div>
                             </td>
                             <td className="p-4">
@@ -6892,9 +7552,13 @@ export default function App() {
                       d.id === editingProfessionalId ? { ...d, ...updatedDentist } : d
                     )
                   );
-                  runCloudTask((fbUser) =>
-                    fsUpdateDentist(fbUser, editingProfessionalId, updatedDentist)
-                  );
+                  queueCloudOps([
+                    {
+                      type: 'updateDentist',
+                      label: 'Atualizar profissional',
+                      args: [editingProfessionalId, updatedDentist]
+                    }
+                  ]);
                   triggerToast('Profissional atualizado com sucesso!');
                 } else {
                   const newDentist = {
@@ -6906,7 +7570,13 @@ export default function App() {
                     commissionRate: rate
                   };
                   setDentists((prev) => [...prev, newDentist]);
-                  runCloudTask((fbUser) => fsCreateDentist(fbUser, newDentist));
+                  queueCloudOps([
+                    {
+                      type: 'createDentist',
+                      label: 'Cadastrar profissional',
+                      args: [newDentist]
+                    }
+                  ]);
                   triggerToast(`Profissional ${newDentist.name} cadastrado com sucesso!`);
                 }
                 setShowProfessionalModal(false);

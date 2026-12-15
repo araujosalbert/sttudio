@@ -301,8 +301,26 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidAccessCode(data) {
+      return data.keys().hasAll(['ownerUid', 'id', 'userId', 'userName', 'role', 'code', 'modules', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerUid', 'id', 'userId', 'userName', 'role', 'code', 'modules', 'active', 'lastUsedAt', 'createdAt', 'updatedAt'])
+        && data.ownerUid == request.auth.uid
+        && isValidId(data.id)
+        && isValidId(data.userId)
+        && isValidString(data.userName, 1, 160)
+        && isValidString(data.role, 1, 100)
+        && isValidString(data.code, 0, 32)
+        && data.modules is list
+        && data.modules.size() >= 1 && data.modules.size() <= 15
+        && data.modules[0] is string
+        && data.active is bool
+        && (!('lastUsedAt' in data) || data.lastUsedAt == null || isValidString(data.lastUsedAt, 0, 40))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     match /clinics/{clinicId} {
-      allow get: if isValidId(clinicId) && isClinicAuthorized(clinicId) && existing().ownerUid == request.auth.uid;
+      allow get: if isValidId(clinicId) && isClinicAuthorized(clinicId) && (resource == null || existing().ownerUid == request.auth.uid);
       allow list: if isVerifiedUser() && existing().ownerUid == request.auth.uid;
       allow create: if isValidId(clinicId)
         && isClinicAuthorized(clinicId)
@@ -323,7 +341,7 @@ service cloud.firestore {
       allow delete: if false;
 
       match /dentists/{dentistId} {
-        allow get: if isValidId(clinicId) && isValidId(dentistId) && isClinicAuthorized(clinicId) && existing().ownerUid == request.auth.uid;
+        allow get: if isValidId(clinicId) && isValidId(dentistId) && isClinicAuthorized(clinicId) && (resource == null || existing().ownerUid == request.auth.uid);
         allow list: if isClinicAuthorized(clinicId) && existing().ownerUid == request.auth.uid;
         allow create: if isValidId(clinicId) && isValidId(dentistId) && isClinicAuthorized(clinicId)
           && isValidDentist(incoming())
@@ -344,7 +362,7 @@ service cloud.firestore {
       }
 
       match /users/{userId} {
-        allow get: if isValidId(clinicId) && isValidId(userId) && isClinicAuthorized(clinicId) && existing().ownerUid == request.auth.uid;
+        allow get: if isValidId(clinicId) && isValidId(userId) && isClinicAuthorized(clinicId) && (resource == null || existing().ownerUid == request.auth.uid);
         allow list: if isClinicAuthorized(clinicId) && existing().ownerUid == request.auth.uid;
         allow create: if isValidId(clinicId) && isValidId(userId) && isClinicAuthorized(clinicId)
           && isValidClinicUser(incoming())
@@ -365,7 +383,7 @@ service cloud.firestore {
       }
 
       match /procedures/{procedureId} {
-        allow get: if isValidId(clinicId) && isValidId(procedureId) && isClinicAuthorized(clinicId) && existing().ownerUid == request.auth.uid;
+        allow get: if isValidId(clinicId) && isValidId(procedureId) && isClinicAuthorized(clinicId) && (resource == null || existing().ownerUid == request.auth.uid);
         allow list: if isClinicAuthorized(clinicId) && existing().ownerUid == request.auth.uid;
         allow create: if isValidId(clinicId) && isValidId(procedureId) && isClinicAuthorized(clinicId)
           && isValidProcedure(incoming())
@@ -386,7 +404,7 @@ service cloud.firestore {
       }
 
       match /patients/{patientId} {
-        allow get: if isValidId(clinicId) && isValidId(patientId) && isClinicAuthorized(clinicId) && existing().ownerUid == request.auth.uid;
+        allow get: if isValidId(clinicId) && isValidId(patientId) && isClinicAuthorized(clinicId) && (resource == null || existing().ownerUid == request.auth.uid);
         allow list: if isClinicAuthorized(clinicId) && existing().ownerUid == request.auth.uid;
         allow create: if isValidId(clinicId) && isValidId(patientId) && isClinicAuthorized(clinicId)
           && isValidPatient(incoming())
@@ -412,7 +430,7 @@ service cloud.firestore {
         allow delete: if isValidId(clinicId) && isValidId(patientId) && isClinicAuthorized(clinicId) && existing().ownerUid == request.auth.uid;
 
         match /evolutions/{evolutionId} {
-          allow get: if isValidId(clinicId) && isValidId(patientId) && isValidId(evolutionId) && isClinicAuthorized(clinicId) && existing().ownerUid == request.auth.uid;
+          allow get: if isValidId(clinicId) && isValidId(patientId) && isValidId(evolutionId) && isClinicAuthorized(clinicId) && (resource == null || existing().ownerUid == request.auth.uid);
           allow list: if isClinicAuthorized(clinicId) && existing().ownerUid == request.auth.uid;
           allow create: if isValidId(clinicId) && isValidId(patientId) && isValidId(evolutionId) && isClinicAuthorized(clinicId)
             && isValidEvolution(incoming())
@@ -435,7 +453,7 @@ service cloud.firestore {
         }
 
         match /budgets/{budgetId} {
-          allow get: if isValidId(clinicId) && isValidId(patientId) && isValidId(budgetId) && isClinicAuthorized(clinicId) && existing().ownerUid == request.auth.uid;
+          allow get: if isValidId(clinicId) && isValidId(patientId) && isValidId(budgetId) && isClinicAuthorized(clinicId) && (resource == null || existing().ownerUid == request.auth.uid);
           allow list: if isClinicAuthorized(clinicId) && existing().ownerUid == request.auth.uid;
           allow create: if isValidId(clinicId) && isValidId(patientId) && isValidId(budgetId) && isClinicAuthorized(clinicId)
             && isValidBudget(incoming())
@@ -461,7 +479,7 @@ service cloud.firestore {
         }
 
         match /attachments/{attachmentId} {
-          allow get: if isValidId(clinicId) && isValidId(patientId) && isValidId(attachmentId) && isClinicAuthorized(clinicId) && existing().ownerUid == request.auth.uid;
+          allow get: if isValidId(clinicId) && isValidId(patientId) && isValidId(attachmentId) && isClinicAuthorized(clinicId) && (resource == null || existing().ownerUid == request.auth.uid);
           allow list: if isClinicAuthorized(clinicId) && existing().ownerUid == request.auth.uid;
           allow create: if isValidId(clinicId) && isValidId(patientId) && isValidId(attachmentId) && isClinicAuthorized(clinicId)
             && isValidAttachment(incoming())
@@ -476,7 +494,7 @@ service cloud.firestore {
       }
 
       match /appointments/{appointmentId} {
-        allow get: if isValidId(clinicId) && isValidId(appointmentId) && isClinicAuthorized(clinicId) && existing().ownerUid == request.auth.uid;
+        allow get: if isValidId(clinicId) && isValidId(appointmentId) && isClinicAuthorized(clinicId) && (resource == null || existing().ownerUid == request.auth.uid);
         allow list: if isClinicAuthorized(clinicId) && existing().ownerUid == request.auth.uid;
         allow create: if isValidId(clinicId) && isValidId(appointmentId) && isClinicAuthorized(clinicId)
           && isValidAppointment(incoming())
@@ -501,7 +519,7 @@ service cloud.firestore {
       }
 
       match /transactions/{transactionId} {
-        allow get: if isValidId(clinicId) && isValidId(transactionId) && isClinicAuthorized(clinicId) && existing().ownerUid == request.auth.uid;
+        allow get: if isValidId(clinicId) && isValidId(transactionId) && isClinicAuthorized(clinicId) && (resource == null || existing().ownerUid == request.auth.uid);
         allow list: if isClinicAuthorized(clinicId) && existing().ownerUid == request.auth.uid;
         allow create: if isValidId(clinicId) && isValidId(transactionId) && isClinicAuthorized(clinicId)
           && isValidTransaction(incoming())
@@ -522,7 +540,7 @@ service cloud.firestore {
       }
 
       match /fixedCosts/{fixedCostId} {
-        allow get: if isValidId(clinicId) && isValidId(fixedCostId) && isClinicAuthorized(clinicId) && existing().ownerUid == request.auth.uid;
+        allow get: if isValidId(clinicId) && isValidId(fixedCostId) && isClinicAuthorized(clinicId) && (resource == null || existing().ownerUid == request.auth.uid);
         allow list: if isClinicAuthorized(clinicId) && existing().ownerUid == request.auth.uid;
         allow create: if isValidId(clinicId) && isValidId(fixedCostId) && isClinicAuthorized(clinicId)
           && isValidFixedCost(incoming())
@@ -543,7 +561,7 @@ service cloud.firestore {
       }
 
       match /paidCommissions/{commissionKey} {
-        allow get: if isValidId(clinicId) && isValidId(commissionKey) && isClinicAuthorized(clinicId) && existing().ownerUid == request.auth.uid;
+        allow get: if isValidId(clinicId) && isValidId(commissionKey) && isClinicAuthorized(clinicId) && (resource == null || existing().ownerUid == request.auth.uid);
         allow list: if isClinicAuthorized(clinicId) && existing().ownerUid == request.auth.uid;
         allow create: if isValidId(clinicId) && isValidId(commissionKey) && isClinicAuthorized(clinicId)
           && isValidPaidCommission(incoming())
@@ -556,7 +574,7 @@ service cloud.firestore {
       }
 
       match /documentTemplates/{templateId} {
-        allow get: if isValidId(clinicId) && isValidId(templateId) && isClinicAuthorized(clinicId) && existing().ownerUid == request.auth.uid;
+        allow get: if isValidId(clinicId) && isValidId(templateId) && isClinicAuthorized(clinicId) && (resource == null || existing().ownerUid == request.auth.uid);
         allow list: if isClinicAuthorized(clinicId) && existing().ownerUid == request.auth.uid;
         allow create: if isValidId(clinicId) && isValidId(templateId) && isClinicAuthorized(clinicId)
           && isValidDocumentTemplate(incoming())
@@ -574,6 +592,31 @@ service cloud.firestore {
           && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'docTitle', 'includePatientSig', 'includeDentistLine', 'bodyHtml', 'updatedAt'])
           && isClinicParentOwner(clinicId);
         allow delete: if isValidId(clinicId) && isValidId(templateId) && isClinicAuthorized(clinicId) && existing().ownerUid == request.auth.uid;
+      }
+
+      match /accessCodes/{accessCodeId} {
+        allow get: if isValidId(clinicId) && isValidId(accessCodeId) && isClinicAuthorized(clinicId) && (resource == null || existing().ownerUid == request.auth.uid);
+        allow list: if isClinicAuthorized(clinicId) && existing().ownerUid == request.auth.uid;
+        allow create: if isValidId(clinicId) && isValidId(accessCodeId) && isClinicAuthorized(clinicId)
+          && isValidAccessCode(incoming())
+          && incoming().id == accessCodeId
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isClinicParentOwner(clinicId);
+        allow update: if isValidId(clinicId) && isValidId(accessCodeId) && isClinicAuthorized(clinicId)
+          && isValidAccessCode(incoming())
+          && existing().ownerUid == request.auth.uid
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().id == existing().id
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['userName', 'role', 'code', 'modules', 'active', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['lastUsedAt', 'updatedAt'])
+          )
+          && isClinicParentOwner(clinicId);
+        allow delete: if isValidId(clinicId) && isValidId(accessCodeId) && isClinicAuthorized(clinicId) && existing().ownerUid == request.auth.uid;
       }
     }
   }

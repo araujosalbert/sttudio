@@ -296,6 +296,29 @@ function sanitizeTemplatePayload(uid, tpl, includeCreatedAt = true) {
   return payload;
 }
 
+function sanitizeAccessCodePayload(uid, u, includeCreatedAt = true) {
+  const userId = sanitizeId(u.userId || u.id, 'usr');
+  const id = sanitizeId(u.accessCodeId || `ac-${userId}`, 'ac');
+  const rawModules = Array.isArray(u.modules)
+    ? u.modules.filter((m) => typeof m === 'string' && m.trim().length > 0).slice(0, 15)
+    : [];
+  const modules = rawModules.length > 0 ? rawModules : ['dashboard'];
+  const payload = {
+    ownerUid: uid,
+    id,
+    userId,
+    userName: clampNonEmptyStr(u.userName || u.name, 160, 'Usuário'),
+    role: clampNonEmptyStr(u.role, 100, 'Operador'),
+    code: clampStr(u.code, 32, ''),
+    modules,
+    active: u.active !== false,
+    updatedAt: serverTimestamp(),
+  };
+  if (u.lastUsedAt) payload.lastUsedAt = clampStr(u.lastUsedAt, 40);
+  if (includeCreatedAt) payload.createdAt = serverTimestamp();
+  return payload;
+}
+
 async function listScopedCollection(clinicId, uid, subcol, maxDocs = 200) {
   const path = `clinics/${clinicId}/${subcol}`;
   try {
@@ -371,6 +394,11 @@ export async function loadOrInitClinicWorkspace(user, defaults) {
         ref: doc(db, 'clinics', clinicId, 'users', id),
         data: sanitizeUserPayload(uid, { ...u, id }, true),
       });
+      const acPayload = sanitizeAccessCodePayload(uid, { ...u, userId: id, active: u.active !== false }, true);
+      seedOps.push({
+        ref: doc(db, 'clinics', clinicId, 'accessCodes', acPayload.id),
+        data: acPayload,
+      });
     });
     (defaults.procedures || []).slice(0, 50).forEach((p) => {
       const id = sanitizeId(p.id, 'proc');
@@ -395,12 +423,27 @@ export async function loadOrInitClinicWorkspace(user, defaults) {
       handleFirestoreError(error, OperationType.WRITE, clinicPath);
     }
 
+    const seededAccessCodes = (defaults.users || []).slice(0, 20).map((u) => {
+      const id = sanitizeId(u.id, 'usr');
+      return {
+        id: `ac-${id}`,
+        userId: id,
+        userName: u.name,
+        role: u.role,
+        code: u.code || '',
+        modules: u.modules || ['dashboard'],
+        active: u.active !== false,
+        lastUsedAt: null,
+      };
+    });
+
     return {
       clinicId,
       clinicName: defaults.clinicName,
       lgpdAcceptance: defaults.lgpdAcceptance,
       dentists: defaults.dentists,
       users: defaults.users,
+      accessCodes: seededAccessCodes,
       procedures: defaults.procedures,
       fixedCosts: defaults.fixedCosts,
       patients: [],
@@ -415,6 +458,7 @@ export async function loadOrInitClinicWorkspace(user, defaults) {
   const [
     dentists,
     users,
+    rawAccessCodes,
     procedures,
     rawPatients,
     appointments,
@@ -425,6 +469,7 @@ export async function loadOrInitClinicWorkspace(user, defaults) {
   ] = await Promise.all([
     listScopedCollection(clinicId, uid, 'dentists', 50),
     listScopedCollection(clinicId, uid, 'users', 50),
+    listScopedCollection(clinicId, uid, 'accessCodes', 50),
     listScopedCollection(clinicId, uid, 'procedures', 200),
     listScopedCollection(clinicId, uid, 'patients', 200),
     listScopedCollection(clinicId, uid, 'appointments', 300),
@@ -433,6 +478,30 @@ export async function loadOrInitClinicWorkspace(user, defaults) {
     listScopedCollection(clinicId, uid, 'paidCommissions', 100),
     listScopedCollection(clinicId, uid, 'documentTemplates', 50),
   ]);
+
+  let accessCodes = rawAccessCodes;
+  if (users.length > 0) {
+    const existingUserIds = new Set(rawAccessCodes.map((ac) => ac.userId));
+    const missingUsers = users.filter((u) => !existingUserIds.has(u.id)).slice(0, 50);
+    if (missingUsers.length > 0) {
+      const migrated = [];
+      for (const u of missingUsers) {
+        const uId = sanitizeId(u.id, 'usr');
+        await fsSaveAccessCode(user, { ...u, id: uId, userId: uId, active: true });
+        migrated.push({
+          id: sanitizeId(`ac-${uId}`, 'ac'),
+          userId: uId,
+          userName: clampNonEmptyStr(u.name, 160, 'Usuário'),
+          role: clampNonEmptyStr(u.role, 100, 'Operador'),
+          code: clampStr(u.code, 32, ''),
+          modules: Array.isArray(u.modules) && u.modules.length > 0 ? u.modules : ['dashboard'],
+          active: true,
+          lastUsedAt: null,
+        });
+      }
+      accessCodes = [...rawAccessCodes, ...migrated];
+    }
+  }
 
   const patientsWithSubs = await Promise.all(
     rawPatients.map(async (pat) => {
@@ -461,6 +530,7 @@ export async function loadOrInitClinicWorkspace(user, defaults) {
     lgpdAcceptance: workspaceData.lgpdAcceptance || defaults.lgpdAcceptance,
     dentists,
     users,
+    accessCodes,
     procedures,
     fixedCosts,
     patients: patientsWithSubs,
@@ -508,6 +578,9 @@ export function subscribeClinicCollections(user, callbacks) {
 
   bindCol('dentists', 50, callbacks.onDentists);
   bindCol('users', 50, callbacks.onUsers);
+  if (typeof callbacks.onAccessCodes === 'function') {
+    bindCol('accessCodes', 50, callbacks.onAccessCodes);
+  }
   bindCol('procedures', 200, callbacks.onProcedures);
   bindCol('patients', 200, callbacks.onPatients);
   bindCol('appointments', 300, callbacks.onAppointments);
@@ -637,12 +710,84 @@ export async function fsDeleteDentist(user, dentistId) {
   }
 }
 
+export async function fsSaveAccessCode(user, targetUser) {
+  const clinicId = resolveClinicId(user);
+  const userId = sanitizeId(targetUser.userId || targetUser.id, 'usr');
+  const accessCodeId = sanitizeId(`ac-${userId}`, 'ac');
+  const path = `clinics/${clinicId}/accessCodes/${accessCodeId}`;
+  const ref = doc(db, 'clinics', clinicId, 'accessCodes', accessCodeId);
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      await setDoc(ref, sanitizeAccessCodePayload(user.uid, { ...targetUser, userId, accessCodeId }, true));
+    } else {
+      const full = sanitizeAccessCodePayload(user.uid, { ...targetUser, userId, accessCodeId }, false);
+      await updateDoc(ref, {
+        userName: full.userName,
+        role: full.role,
+        code: full.code,
+        modules: full.modules,
+        active: full.active,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function fsToggleAccessCodeActive(user, userId, active) {
+  const clinicId = resolveClinicId(user);
+  const uId = sanitizeId(userId, 'usr');
+  const accessCodeId = sanitizeId(`ac-${uId}`, 'ac');
+  const path = `clinics/${clinicId}/accessCodes/${accessCodeId}`;
+  try {
+    await updateDoc(doc(db, 'clinics', clinicId, 'accessCodes', accessCodeId), {
+      active: Boolean(active),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function fsMarkAccessCodeUsed(user, userId) {
+  const clinicId = resolveClinicId(user);
+  const uId = sanitizeId(userId, 'usr');
+  const accessCodeId = sanitizeId(`ac-${uId}`, 'ac');
+  const path = `clinics/${clinicId}/accessCodes/${accessCodeId}`;
+  const ref = doc(db, 'clinics', clinicId, 'accessCodes', accessCodeId);
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) return;
+    await updateDoc(ref, {
+      lastUsedAt: clampStr(new Date().toISOString(), 40),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function fsDeleteAccessCode(user, userId) {
+  const clinicId = resolveClinicId(user);
+  const uId = sanitizeId(userId, 'usr');
+  const accessCodeId = sanitizeId(`ac-${uId}`, 'ac');
+  const path = `clinics/${clinicId}/accessCodes/${accessCodeId}`;
+  try {
+    await deleteDoc(doc(db, 'clinics', clinicId, 'accessCodes', accessCodeId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
 export async function fsCreateUser(user, targetUser) {
   const clinicId = resolveClinicId(user);
   const payload = sanitizeUserPayload(user.uid, targetUser, true);
   const path = `clinics/${clinicId}/users/${payload.id}`;
   try {
     await setDoc(doc(db, 'clinics', clinicId, 'users', payload.id), payload);
+    await fsSaveAccessCode(user, { ...targetUser, id: payload.id, userId: payload.id });
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
   }
@@ -668,6 +813,7 @@ export async function fsSaveUser(user, targetUser) {
         updatedAt: serverTimestamp(),
       });
     }
+    await fsSaveAccessCode(user, { ...targetUser, id, userId: id });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -679,6 +825,7 @@ export async function fsDeleteUser(user, userId) {
   const path = `clinics/${clinicId}/users/${id}`;
   try {
     await deleteDoc(doc(db, 'clinics', clinicId, 'users', id));
+    await fsDeleteAccessCode(user, id);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -1043,5 +1190,84 @@ export async function fsDeleteDocumentTemplate(user, templateId) {
     await deleteDoc(doc(db, 'clinics', clinicId, 'documentTemplates', id));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function executeQueuedSyncOp(user, op) {
+  if (!op || !op.type) return;
+  const a = Array.isArray(op.args) ? op.args : [];
+  switch (op.type) {
+    case 'saveWorkspaceClinicInfo':
+      return fsSaveWorkspaceClinicInfo(user, a[0]);
+    case 'saveWorkspaceLgpd':
+      return fsSaveWorkspaceLgpd(user, a[0]);
+    case 'createDentist':
+      return fsCreateDentist(user, a[0]);
+    case 'updateDentist':
+      return fsUpdateDentist(user, a[0], a[1]);
+    case 'deleteDentist':
+      return fsDeleteDentist(user, a[0]);
+    case 'createUser':
+      return fsCreateUser(user, a[0]);
+    case 'saveUser':
+      return fsSaveUser(user, a[0]);
+    case 'deleteUser':
+      return fsDeleteUser(user, a[0]);
+    case 'saveAccessCode':
+      return fsSaveAccessCode(user, a[0]);
+    case 'toggleAccessCodeActive':
+      return fsToggleAccessCodeActive(user, a[0], a[1]);
+    case 'createProcedure':
+      return fsCreateProcedure(user, a[0]);
+    case 'updateProcedure':
+      return fsUpdateProcedure(user, a[0], a[1]);
+    case 'createPatient':
+      return fsCreatePatient(user, a[0]);
+    case 'updatePatientOdontogram':
+      return fsUpdatePatientOdontogram(user, a[0], a[1]);
+    case 'updatePatientCustomPrices':
+      return fsUpdatePatientCustomPrices(user, a[0], a[1]);
+    case 'updatePatientAnamnesis':
+      return fsUpdatePatientAnamnesis(user, a[0], a[1], a[2]);
+    case 'updatePatientLastVisit':
+      return fsUpdatePatientLastVisit(user, a[0], a[1]);
+    case 'createEvolution':
+      return fsCreateEvolution(user, a[0], a[1]);
+    case 'updateEvolutionSignature':
+      return fsUpdateEvolutionSignature(user, a[0], a[1], a[2]);
+    case 'createBudget':
+      return fsCreateBudget(user, a[0], a[1]);
+    case 'updateBudgetStatus':
+      return fsUpdateBudgetStatus(user, a[0], a[1], a[2], a[3], a[4]);
+    case 'updateBudgetSignature':
+      return fsUpdateBudgetSignature(user, a[0], a[1], a[2]);
+    case 'createAttachment':
+      return fsCreateAttachment(user, a[0], a[1]);
+    case 'createAppointment':
+      return fsCreateAppointment(user, a[0]);
+    case 'updateAppointmentStatus':
+      return fsUpdateAppointmentStatus(user, a[0], a[1]);
+    case 'updateAppointmentTime':
+      return fsUpdateAppointmentTime(user, a[0], a[1], a[2]);
+    case 'createTransaction':
+      return fsCreateTransaction(user, a[0]);
+    case 'createTransactionsBatch':
+      return fsCreateTransactionsBatch(user, a[0]);
+    case 'updateTransactionStatus':
+      return fsUpdateTransactionStatus(user, a[0], a[1]);
+    case 'createFixedCost':
+      return fsCreateFixedCost(user, a[0]);
+    case 'updateFixedCostAmount':
+      return fsUpdateFixedCostAmount(user, a[0], a[1]);
+    case 'deleteFixedCost':
+      return fsDeleteFixedCost(user, a[0]);
+    case 'createPaidCommission':
+      return fsCreatePaidCommission(user, a[0], a[1]);
+    case 'saveDocumentTemplate':
+      return fsSaveDocumentTemplate(user, a[0]);
+    case 'deleteDocumentTemplate':
+      return fsDeleteDocumentTemplate(user, a[0]);
+    default:
+      return undefined;
   }
 }

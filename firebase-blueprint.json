@@ -243,6 +243,25 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerUid", "id", "name", "bodyHtml", "createdAt", "updatedAt"]
+    },
+    "AccessCode": {
+      "title": "AccessCode",
+      "description": "Registro de código de acesso pessoal no banco de dados vinculado ao usuário e permissões.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "role": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "code": { "type": "string", "maxLength": 32 },
+        "modules": { "type": "array" },
+        "active": { "type": "boolean" },
+        "lastUsedAt": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "id", "userId", "userName", "role", "code", "modules", "active", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -297,6 +316,10 @@
     "/clinics/{clinicId}/documentTemplates/{templateId}": {
       "schema": { "$ref": "#/entities/DocumentTemplate" },
       "description": "Modelos personalizados de documentos em papel timbrado."
+    },
+    "/clinics/{clinicId}/accessCodes/{accessCodeId}": {
+      "schema": { "$ref": "#/entities/AccessCode" },
+      "description": "Tabela de códigos de acesso de operadores com status ativo e último login."
     }
   }
 }
