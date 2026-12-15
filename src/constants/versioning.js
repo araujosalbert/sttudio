@@ -1,4 +1,4 @@
-export const SYSTEM_VERSION = 'v2.2.0';
+export const SYSTEM_VERSION = 'v2.3.0';
 export const SYSTEM_BRANCH = 'main';
 export const SYSTEM_BUILD_DATE = '14/12/2026';
 
@@ -18,6 +18,19 @@ export const CLINIC_INFO = {
 };
 
 export const SYSTEM_CHANGELOG = [
+  {
+    version: 'v2.3.0',
+    date: '14/12/2026',
+    branch: 'main',
+    title: 'Aplicativo PWA Multiplataforma (Computadores & Celulares) com Suporte Offline',
+    changes: [
+      'Transformação em Progressive Web App (PWA) instalável em computadores (Windows, Mac, Linux) e dispositivos móveis (Android e iOS)',
+      'Acesso direto da Área de Trabalho ou tela de início com tela cheia sem barras do navegador (display standalone)',
+      'Cache inteligente offline com Service Worker para alta velocidade e tolerância a quedas de conexão',
+      'Botões de instalação integrados na barra superior, menu lateral e tela de acesso com guia para iOS e desktop',
+      'Indicador de conectividade em tempo real para segurança operacional da clínica'
+    ]
+  },
   {
     version: 'v2.2.0',
     date: '14/12/2026',

@@ -2,6 +2,8 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import ClinicOperations from './ClinicOperations.jsx';
 import SignaturePadCanvas from './modules/patients/SignaturePadCanvas.jsx';
 import PatientSearchSelect from './components/PatientSearchSelect.jsx';
+import { PWAInstallButton } from './components/PWAInstallButton.jsx';
+import { OfflineIndicator } from './components/OfflineIndicator.jsx';
 import { matchesPatientByNameOrCpf } from './utils/patientSearch.js';
 import {
   LayoutDashboard,
@@ -2778,12 +2780,17 @@ export default function App() {
                 {CLINIC_INFO.name}
               </span>
             </div>
+
+            <div className="mt-4 pt-3 border-t border-[var(--border-row)] flex justify-center">
+              <PWAInstallButton variant="header" className="w-full justify-center" />
+            </div>
           </div>
 
           <p className="mt-5 text-[11px] text-[var(--ink-secondary)] text-center">
             {CLINIC_INFO.address} · {CLINIC_INFO.email}
           </p>
         </main>
+        <OfflineIndicator />
       </div>
     );
   }
@@ -2906,20 +2913,23 @@ export default function App() {
             </button>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setShowVersionModal(true)}
-            className="w-full p-2.5 rounded-xl bg-[#1b1312]/60 hover:bg-[#1b1312] border border-[#3a2b28] text-[11px] text-[#cbb5b8] flex items-center justify-between transition-colors cursor-pointer"
-            title="Ver histórico de versões e notas de atualização"
-          >
-            <span className="inline-flex items-center gap-1.5 font-semibold text-[#e6cdd0]">
-              <GitBranch className="w-3.5 h-3.5" />
-              {SYSTEM_VERSION}
-            </span>
-            <span className="inline-flex items-center gap-1 text-[10px] font-mono-tabular text-[#cbb5b8]">
-              <History className="w-3 h-3" /> Notas
-            </span>
-          </button>
+          <div className="space-y-2">
+            <PWAInstallButton variant="sidebar" />
+            <button
+              type="button"
+              onClick={() => setShowVersionModal(true)}
+              className="w-full p-2.5 rounded-xl bg-[#1b1312]/60 hover:bg-[#1b1312] border border-[#3a2b28] text-[11px] text-[#cbb5b8] flex items-center justify-between transition-colors cursor-pointer"
+              title="Ver histórico de versões e notas de atualização"
+            >
+              <span className="inline-flex items-center gap-1.5 font-semibold text-[#e6cdd0]">
+                <GitBranch className="w-3.5 h-3.5" />
+                {SYSTEM_VERSION}
+              </span>
+              <span className="inline-flex items-center gap-1 text-[10px] font-mono-tabular text-[#cbb5b8]">
+                <History className="w-3 h-3" /> Notas
+              </span>
+            </button>
+          </div>
         </div>
       </aside>
 
@@ -3035,6 +3045,7 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <PWAInstallButton variant="header" />
             <button
               type="button"
               onClick={() => setShowVersionModal(true)}
@@ -7388,6 +7399,7 @@ export default function App() {
           </div>
         </div>
       )}
+      <OfflineIndicator />
     </div>
   );
 }

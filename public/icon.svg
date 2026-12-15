@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#8a3043" />
+      <stop offset="50%" stop-color="#722637" />
+      <stop offset="100%" stop-color="#4d1622" />
+    </linearGradient>
+    <linearGradient id="toothGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#fdf2f4" />
+    </linearGradient>
+    <linearGradient id="roseAccent" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#f5e4e7" />
+      <stop offset="100%" stop-color="#e6cdd0" />
+    </linearGradient>
+    <filter id="shadow" x="-10%" y="-10%" width="120%" height="120%">
+      <feDropShadow dx="0" dy="8" stdDeviation="12" flood-color="#261c1a" flood-opacity="0.3" />
+    </filter>
+  </defs>
+
+  <!-- Background container -->
+  <rect width="512" height="512" rx="112" fill="url(#bgGrad)" />
+
+  <!-- Outer subtle circular border -->
+  <rect x="16" y="16" width="480" height="480" rx="96" fill="none" stroke="#e6cdd0" stroke-width="4" stroke-opacity="0.25" />
+
+  <!-- Tooth / Smile Emblem -->
+  <g filter="url(#shadow)">
+    <!-- Main Tooth Body -->
+    <path
+      d="M256 100
+         C205 100 160 128 148 180
+         C138 224 150 274 168 318
+         C184 358 198 394 214 416
+         C226 432 242 424 248 398
+         C252 380 254 350 256 340
+         C258 350 260 380 264 398
+         C270 424 286 432 298 416
+         C314 394 328 358 344 318
+         C362 274 374 224 364 180
+         C352 128 307 100 256 100 Z"
+      fill="url(#toothGrad)"
+    />
+
+    <!-- Gentle Dental Smile Arc across the tooth -->
+    <path
+      d="M178 245
+         C218 290 294 290 334 245"
+      fill="none"
+      stroke="#722637"
+      stroke-width="14"
+      stroke-linecap="round"
+    />
+
+    <!-- Sttudio Sparkle / Star (Top Right) -->
+    <path
+      d="M345 130
+         C345 148 358 158 375 160
+         C358 162 345 172 345 190
+         C345 172 332 162 315 160
+         C332 158 345 148 345 130 Z"
+      fill="url(#roseAccent)"
+    />
+
+    <!-- Smaller secondary sparkle (Top Left) -->
+    <circle cx="170" cy="155" r="7" fill="#ffffff" opacity="0.85" />
+    <circle cx="340" cy="335" r="5" fill="url(#roseAccent)" opacity="0.75" />
+  </g>
+</svg>
