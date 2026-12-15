@@ -1302,12 +1302,7 @@ export default function App() {
           )
         };
       })
-    );)
-        );
-      } else {
-
-      }
-    }
+    );
 
     triggerToast(
       mode === 'budget'
