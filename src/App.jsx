@@ -1774,7 +1774,7 @@ export default function App() {
     if (!file || !selectedPatient) return;
 
     const finalizeAttachment = (dataUrl) => {
-      if (cloudContext && typeof dataUrl === 'string' && dataUrl.length > 840000) {
+      if (typeof dataUrl === 'string' && dataUrl.length > 840000) {
         triggerToast('Arquivo muito grande para sincronização em nuvem (limite ~600 KB). Reduza a imagem e tente novamente.', 'error');
         return;
       }
