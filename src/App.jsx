@@ -58,8 +58,10 @@ import {
   EyeOff,
   ArrowRight,
   History,
-  GitBranch
+  GitBranch,
+  Cloud
 } from 'lucide-react';
+import { onAuthStateChanged } from 'firebase/auth';
 import {
   SYSTEM_VERSION,
   SYSTEM_BRANCH,
@@ -69,6 +71,52 @@ import {
 } from './constants/versioning.js';
 import { openLetterheadDocument, openExternalLinkSafe } from './utils/letterheadPrint.js';
 import { readOperationsState } from './modules/clinic-operations/utils.js';
+import {
+  auth,
+  CLINIC_OWNER_EMAIL,
+  ensureValidFirebaseUser,
+  resolveClinicId,
+  signInWithGoogleClinic,
+  signOutGoogleClinic,
+  testConnection
+} from './lib/firebase';
+import {
+  loadOrInitClinicWorkspace,
+  subscribeClinicCollections,
+  subscribePatientSubcollections,
+  fsSaveWorkspaceClinicInfo,
+  fsSaveWorkspaceLgpd,
+  fsCreateDentist,
+  fsUpdateDentist,
+  fsDeleteDentist,
+  fsCreateUser,
+  fsSaveUser,
+  fsDeleteUser,
+  fsCreateProcedure,
+  fsUpdateProcedure,
+  fsCreatePatient,
+  fsUpdatePatientOdontogram,
+  fsUpdatePatientCustomPrices,
+  fsUpdatePatientAnamnesis,
+  fsCreateEvolution,
+  fsUpdateEvolutionSignature,
+  fsCreateBudget,
+  fsUpdateBudgetStatus,
+  fsUpdateBudgetSignature,
+  fsCreateAttachment,
+  fsCreateAppointment,
+  fsUpdateAppointmentStatus,
+  fsUpdateAppointmentTime,
+  fsCreateTransaction,
+  fsCreateTransactionsBatch,
+  fsUpdateTransactionStatus,
+  fsCreateFixedCost,
+  fsUpdateFixedCostAmount,
+  fsDeleteFixedCost,
+  fsCreatePaidCommission,
+  fsSaveDocumentTemplate,
+  fsDeleteDocumentTemplate
+} from './lib/clinicFirestore';
 
 
 // ============================================================================
@@ -569,16 +617,122 @@ const getNextMonthKeys = (count, startMonth = '2027-01') => {
 // ============================================================================
 
 export default function App() {
-    const [authenticatedUser, setAuthenticatedUser] = useState(() => {
+  const [authenticatedUser, setAuthenticatedUser] = useState(() => {
     try {
       const stored = sessionStorage.getItem('sttudio_authenticated_user');
       if (stored) return JSON.parse(stored);
     } catch (e) {}
     return null;
   });
+  const [authReady, setAuthReady] = useState(false);
+  const [firebaseUser, setFirebaseUser] = useState(null);
+  const [fatalFirestoreError, setFatalFirestoreError] = useState(null);
+  const [googleAuthLoading, setGoogleAuthLoading] = useState(false);
+  const [googleAuthError, setGoogleAuthError] = useState('');
+  const [popupBlockedInIframe, setPopupBlockedInIframe] = useState(false);
+  const [remoteTemplates, setRemoteTemplates] = useState(null);
+  const [remoteClinicName, setRemoteClinicName] = useState('');
+  const [cloudHydrated, setCloudHydrated] = useState(false);
+  const hydratedCloudKeyRef = useRef('');
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState('');
   const [showPin, setShowPin] = useState(false);
+
+  if (fatalFirestoreError) {
+    throw fatalFirestoreError;
+  }
+
+  const runCloudTask = (promise) => {
+    if (!promise || typeof promise.catch !== 'function') return;
+    promise.catch((err) => {
+      if (!auth.currentUser) {
+        setFirebaseUser(null);
+        return;
+      }
+      setFatalFirestoreError(err instanceof Error ? err : new Error(String(err)));
+    });
+  };
+
+  useEffect(() => {
+    void testConnection();
+    let active = true;
+    const unsubscribe = onAuthStateChanged(auth, async (rawUser) => {
+      const user = rawUser ? await ensureValidFirebaseUser(rawUser) : null;
+      if (!active) return;
+      setFirebaseUser(user || null);
+      setAuthReady(true);
+      if (user && user.emailVerified) {
+        const isOwner = user.email?.trim().toLowerCase() === CLINIC_OWNER_EMAIL;
+        setAuthenticatedUser((prev) => {
+          if (prev) return prev;
+          const cloudUser = {
+            id: isOwner ? 'usr-1' : undefined,
+            name: isOwner
+              ? CLINIC_INFO.dentistName
+              : user.displayName || user.email || 'Profissional',
+            role: isOwner
+              ? `Cirurgiã-Dentista • ${CLINIC_INFO.dentistCro} (Principal)`
+              : 'Administrador da Clínica',
+            email: user.email || '',
+            uid: user.uid,
+            modules: ALL_MODULE_IDS
+          };
+          try {
+            sessionStorage.setItem('sttudio_authenticated_user', JSON.stringify(cloudUser));
+          } catch {}
+          return cloudUser;
+        });
+      }
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, []);
+
+  const handleGoogleLogin = async () => {
+    setGoogleAuthError('');
+    setPopupBlockedInIframe(false);
+    setGoogleAuthLoading(true);
+    try {
+      const user = await signInWithGoogleClinic();
+      if (user) {
+        const isOwner = user.email?.trim().toLowerCase() === CLINIC_OWNER_EMAIL;
+        const cloudUser = {
+          id: isOwner ? 'usr-1' : undefined,
+          name: isOwner
+            ? CLINIC_INFO.dentistName
+            : user.displayName || user.email || 'Profissional',
+          role: isOwner
+            ? `Cirurgiã-Dentista • ${CLINIC_INFO.dentistCro} (Principal)`
+            : 'Administrador da Clínica',
+          email: user.email || '',
+          uid: user.uid,
+          modules: ALL_MODULE_IDS
+        };
+        setAuthenticatedUser(cloudUser);
+        try {
+          sessionStorage.setItem('sttudio_authenticated_user', JSON.stringify(cloudUser));
+        } catch {}
+        triggerToast(`Conectado online com Google: ${cloudUser.name}`, 'success');
+      }
+    } catch (err) {
+      const code = err?.code || '';
+      if (code === 'auth/popup-blocked') {
+        setPopupBlockedInIframe(true);
+        setGoogleAuthError('O navegador bloqueou a janela de login. Permita popups ou abra o aplicativo em uma nova aba.');
+      } else if (code === 'auth/unauthorized-domain') {
+        const host = typeof window !== 'undefined' ? window.location.hostname : '';
+        setGoogleAuthError(
+          `Domínio (${host}) ainda não autorizado no Firebase Auth. Adicione este domínio em Authentication > Settings > Authorized domains no Console do Firebase.`
+        );
+      } else if (code !== 'auth/popup-closed-by-user' && code !== 'auth/cancelled-popup-request') {
+        setGoogleAuthError('Não foi possível autenticar com o Google. Tente novamente.');
+      }
+    } finally {
+      setGoogleAuthLoading(false);
+    }
+  };
 
   const handlePinLogin = (e) => {
     e.preventDefault();
@@ -649,11 +803,18 @@ export default function App() {
     }
   };
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
+    hydratedCloudKeyRef.current = '';
+    setCloudHydrated(false);
     setAuthenticatedUser(null);
     try {
       sessionStorage.removeItem('sttudio_authenticated_user');
     } catch (e) {}
+    if (firebaseUser) {
+      try {
+        await signOutGoogleClinic();
+      } catch {}
+    }
     setPinInput('');
     setPinError('');
     triggerToast('Sessão encerrada com segurança.', 'info');
@@ -737,6 +898,148 @@ export default function App() {
     return { accepted: false, acceptedAt: null, acceptedBy: null, version: SYSTEM_VERSION };
   });
 
+  const cloudClinicId = useMemo(() => resolveClinicId(firebaseUser), [firebaseUser]);
+  const cloudContext = useMemo(() => {
+    if (!authReady || !firebaseUser || !firebaseUser.emailVerified || !cloudClinicId) {
+      return null;
+    }
+    return { clinicId: cloudClinicId, uid: firebaseUser.uid };
+  }, [authReady, firebaseUser, cloudClinicId]);
+
+  useEffect(() => {
+    if (!cloudContext) {
+      setCloudHydrated(false);
+      return;
+    }
+    const key = `${cloudContext.clinicId}:${cloudContext.uid}`;
+    if (hydratedCloudKeyRef.current === key) return;
+    hydratedCloudKeyRef.current = key;
+
+    let cancelled = false;
+    let completed = false;
+    const opsState = readOperationsState('odontoflow_operations_v2');
+
+    loadOrInitClinicWorkspace(cloudContext.clinicId, cloudContext.uid, {
+      clinicName: opsState.clinicName || CLINIC_INFO.name,
+      clinicEmail: CLINIC_INFO.email,
+      lgpdAcceptance: systemLgpdAcceptance,
+      procedures,
+      patients,
+      appointments,
+      transactions,
+      dentists,
+      fixedCosts,
+      paidCommissions,
+      users,
+      documentTemplates: Array.isArray(opsState.templates) ? opsState.templates : []
+    })
+      .then((hydrated) => {
+        if (cancelled) return;
+        completed = true;
+        if (!hydrated) {
+          hydratedCloudKeyRef.current = '';
+          setCloudHydrated(false);
+          setFirebaseUser(null);
+          return;
+        }
+        if (Array.isArray(hydrated.dentists) && hydrated.dentists.length > 0) {
+          setDentists(hydrated.dentists);
+        }
+        if (Array.isArray(hydrated.users) && hydrated.users.length > 0) {
+          setUsers(ensureBuiltInUsers(hydrated.users));
+        }
+        if (Array.isArray(hydrated.procedures) && hydrated.procedures.length > 0) {
+          setProcedures(hydrated.procedures);
+        }
+        if (Array.isArray(hydrated.fixedCosts) && hydrated.fixedCosts.length > 0) {
+          setFixedCosts(hydrated.fixedCosts);
+        }
+        setPatients(hydrated.patients || []);
+        setAppointments(hydrated.appointments || []);
+        setTransactions(hydrated.transactions || []);
+        setPaidCommissions(hydrated.paidCommissions || {});
+        if (hydrated.lgpdAcceptance) {
+          setSystemLgpdAcceptance(hydrated.lgpdAcceptance);
+        }
+        if (Array.isArray(hydrated.documentTemplates)) {
+          setRemoteTemplates(hydrated.documentTemplates);
+        }
+        if (hydrated.clinicName) {
+          setRemoteClinicName(hydrated.clinicName);
+        }
+        setCloudHydrated(true);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          hydratedCloudKeyRef.current = '';
+          setCloudHydrated(false);
+          if (!auth.currentUser) {
+            setFirebaseUser(null);
+            return;
+          }
+          setFatalFirestoreError(err instanceof Error ? err : new Error(String(err)));
+        }
+      });
+
+    return () => {
+      cancelled = true;
+      if (!completed) {
+        hydratedCloudKeyRef.current = '';
+      }
+    };
+  }, [cloudContext?.clinicId, cloudContext?.uid]);
+
+  useEffect(() => {
+    if (!cloudContext || !cloudHydrated) return undefined;
+    const unsubscribe = subscribeClinicCollections(
+      cloudContext.clinicId,
+      cloudContext.uid,
+      {
+        onDentists: (rows) => {
+          if (rows.length > 0) setDentists(rows);
+        },
+        onUsers: (rows) => {
+          if (rows.length > 0) setUsers(ensureBuiltInUsers(rows));
+        },
+        onProcedures: (rows) => {
+          if (rows.length > 0) setProcedures(rows);
+        },
+        onFixedCosts: (rows) => {
+          if (rows.length > 0) setFixedCosts(rows);
+        },
+        onAppointments: (rows) => setAppointments(rows),
+        onTransactions: (rows) => setTransactions(rows),
+        onPaidCommissions: (map) => setPaidCommissions(map),
+        onDocumentTemplates: (rows) => setRemoteTemplates(rows),
+        onPatients: (rows) => {
+          setPatients((prev) =>
+            rows.map((remotePat) => {
+              const existing = prev.find((p) => p.id === remotePat.id);
+              return {
+                ...remotePat,
+                evolutions: existing?.evolutions || [],
+                budgets: existing?.budgets || [],
+                attachments: existing?.attachments || []
+              };
+            })
+          );
+        },
+        onWorkspaceMeta: (meta) => {
+          if (meta.clinicName) setRemoteClinicName(meta.clinicName);
+          if (meta.lgpdAcceptance) setSystemLgpdAcceptance(meta.lgpdAcceptance);
+        }
+      },
+      (err) => {
+        if (!auth.currentUser) {
+          setFirebaseUser(null);
+          return;
+        }
+        setFatalFirestoreError(err);
+      }
+    );
+    return unsubscribe;
+  }, [cloudContext?.clinicId, cloudContext?.uid, cloudHydrated]);
+
   const handleCreateUser = (e) => {
     e.preventDefault();
     const cleanName = (newUserForm.name || '').trim();
@@ -814,6 +1117,9 @@ export default function App() {
           sessionStorage.setItem('sttudio_authenticated_user', JSON.stringify(nextSessionUser));
         } catch {}
       }
+      if (cloudContext) {
+        runCloudTask(fsSaveUser(cloudContext.clinicId, cloudContext.uid, updatedUser));
+      }
       setEditingUserId(null);
       setShowNewUserModal(false);
       setShowUserModalCode(false);
@@ -828,6 +1134,9 @@ export default function App() {
         modules: newUserForm.modules
       };
       setUsers((prev) => [...prev, created]);
+      if (cloudContext) {
+        runCloudTask(fsCreateUser(cloudContext.clinicId, cloudContext.uid, created));
+      }
       setShowNewUserModal(false);
       setShowUserModalCode(false);
       setNewUserForm({ name: '', code: '', role: 'Dentista / Médico', modules: ['dashboard', 'agenda', 'patients'] });
@@ -892,6 +1201,10 @@ export default function App() {
       } catch {}
     }
 
+    if (cloudContext) {
+      runCloudTask(fsSaveUser(cloudContext.clinicId, cloudContext.uid, updatedUser));
+    }
+
     setShowPasswordModal(false);
     setPasswordForm({ userId: '', newCode: '', confirmCode: '' });
     setPasswordModalError('');
@@ -913,6 +1226,9 @@ export default function App() {
       return;
     }
     setUsers((prev) => prev.filter((u) => u.id !== userId));
+    if (cloudContext) {
+      runCloudTask(fsDeleteUser(cloudContext.clinicId, userId));
+    }
     triggerToast('Usuário removido.', 'info');
   };
 
@@ -1079,6 +1395,41 @@ export default function App() {
     }
   }, [selectedPatient?.id]);
 
+  useEffect(() => {
+    if (!cloudContext || !cloudHydrated || !selectedPatient?.id) return undefined;
+    const patId = selectedPatient.id;
+    const unsubscribe = subscribePatientSubcollections(
+      cloudContext.clinicId,
+      patId,
+      cloudContext.uid,
+      {
+        onEvolutions: (evolutions) => {
+          setPatients((prev) =>
+            prev.map((p) => (p.id === patId ? { ...p, evolutions } : p))
+          );
+        },
+        onBudgets: (budgets) => {
+          setPatients((prev) =>
+            prev.map((p) => (p.id === patId ? { ...p, budgets } : p))
+          );
+        },
+        onAttachments: (attachments) => {
+          setPatients((prev) =>
+            prev.map((p) => (p.id === patId ? { ...p, attachments } : p))
+          );
+        }
+      },
+      (err) => {
+        if (!auth.currentUser) {
+          setFirebaseUser(null);
+          return;
+        }
+        setFatalFirestoreError(err);
+      }
+    );
+    return unsubscribe;
+  }, [cloudContext?.clinicId, cloudContext?.uid, cloudHydrated, selectedPatient?.id]);
+
   const getPatientProcedurePrice = (patient, procedureId) => {
     const baseProc = procedures.find((p) => p.id === procedureId);
     if (!baseProc) return 0;
@@ -1188,6 +1539,9 @@ export default function App() {
       prev.map((d) => (d.id === dentistId ? { ...d, commissionRate: num } : d))
     );
     if (persist) {
+      if (cloudContext) {
+        runCloudTask(fsUpdateDentist(cloudContext.clinicId, dentistId, { commissionRate: num }));
+      }
       triggerToast(`Percentual de comissão atualizado para ${num}%.`);
     }
   };
@@ -1219,6 +1573,19 @@ export default function App() {
     }));
 
     setTransactions((prev) => [commissionTx, ...prev]);
+
+    if (cloudContext) {
+      runCloudTask(
+        fsCreatePaidCommission(
+          cloudContext.clinicId,
+          cloudContext.uid,
+          item.dentist.id,
+          commissionMonth,
+          paidInfo
+        )
+      );
+      runCloudTask(fsCreateTransaction(cloudContext.clinicId, cloudContext.uid, commissionTx));
+    }
 
     triggerToast(`Comissão de ${formatBRL(item.totalCommission)} paga e lançada como saída no caixa!`);
   };
@@ -1254,6 +1621,11 @@ export default function App() {
         };
       })
     );
+    if (cloudContext) {
+      runCloudTask(
+        fsUpdatePatientAnamnesis(cloudContext.clinicId, patientId, updatedAnamnesis, derivedAlerts)
+      );
+    }
     triggerToast('Ficha clínica de anamnese e alertas salvos no prontuário!');
   };
 
@@ -1302,10 +1674,31 @@ export default function App() {
           )
         };
       })
-    );)
+    );
+
+    if (cloudContext) {
+      if (mode === 'budget') {
+        runCloudTask(
+          fsUpdateBudgetSignature(
+            cloudContext.clinicId,
+            patientId,
+            itemId,
+            dataUrl,
+            nowIso,
+            signerName
+          )
         );
       } else {
-
+        runCloudTask(
+          fsUpdateEvolutionSignature(
+            cloudContext.clinicId,
+            patientId,
+            itemId,
+            dataUrl,
+            nowIso,
+            signerName
+          )
+        );
       }
     }
 
@@ -1327,6 +1720,9 @@ export default function App() {
     try {
       localStorage.setItem('sttudio_system_lgpd_v1', JSON.stringify(payload));
     } catch (e) {}
+    if (cloudContext) {
+      runCloudTask(fsSaveWorkspaceLgpd(cloudContext.clinicId, payload));
+    }
     triggerToast('Termo de Sigilo Local & TCLE do sistema aceito e registrado.');
   };
 
@@ -1482,6 +1878,19 @@ export default function App() {
       })
     );
 
+    if (cloudContext) {
+      runCloudTask(
+        fsUpdateBudgetStatus(
+          cloudContext.clinicId,
+          patientId,
+          budget.id,
+          newStatus,
+          finalClosed,
+          computedDiscount
+        )
+      );
+    }
+
     if (newStatus === 'Fechado' && !wasAlreadyClosed) {
       const today = getTodayIso();
       const closedTx = {
@@ -1496,6 +1905,9 @@ export default function App() {
         method: 'PIX / Cartão'
       };
       setTransactions((prev) => [closedTx, ...prev]);
+      if (cloudContext) {
+        runCloudTask(fsCreateTransaction(cloudContext.clinicId, cloudContext.uid, closedTx));
+      }
       triggerToast(`Orçamento marcado como FECHADO por ${formatBRL(finalClosed)} e lançado no caixa!`);
     } else {
       triggerToast(`Status do orçamento alterado para "${newStatus}".`);
@@ -1514,7 +1926,9 @@ export default function App() {
     setFixedCosts((prev) =>
       prev.map((fc) => (fc.id === id ? { ...fc, amount: num } : fc))
     );
-    // Persistência local gerenciada pelo estado global do aplicativo.
+    if (persist && cloudContext) {
+      runCloudTask(fsUpdateFixedCostAmount(cloudContext.clinicId, id, num));
+    }
   };
 
   const handleAddFixedCost = (e) => {
@@ -1528,12 +1942,18 @@ export default function App() {
       amount: amt
     };
     setFixedCosts((prev) => [...prev, createdCost]);
+    if (cloudContext) {
+      runCloudTask(fsCreateFixedCost(cloudContext.clinicId, cloudContext.uid, createdCost));
+    }
     setNewFixedCostForm({ name: '', category: 'Outros', amount: '' });
     triggerToast('Custo fixo adicionado à estrutura mensal!');
   };
 
   const handleDeleteFixedCost = (id) => {
     setFixedCosts((prev) => prev.filter((fc) => fc.id !== id));
+    if (cloudContext) {
+      runCloudTask(fsDeleteFixedCost(cloudContext.clinicId, id));
+    }
     triggerToast('Custo fixo removido.', 'info');
   };
 
@@ -1552,7 +1972,10 @@ export default function App() {
     }));
 
     setTransactions((prev) => [...newEntries, ...prev]);
-    
+    if (cloudContext) {
+      runCloudTask(fsCreateTransactionsBatch(cloudContext.clinicId, cloudContext.uid, newEntries));
+    }
+
     triggerToast(
       `Custos fixos mensais (${formatBRL(totalMonthlyFixedCosts)}) lançados no fluxo de caixa!`
     );
@@ -1606,6 +2029,9 @@ export default function App() {
     setProcedures((prev) =>
       prev.map((p) => (p.id === procId ? { ...p, price: parsed } : p))
     );
+    if (cloudContext) {
+      runCloudTask(fsUpdateProcedure(cloudContext.clinicId, procId, { price: parsed }));
+    }
     setEditingPriceId(null);
     triggerToast('Preço padrão atualizado com sucesso!');
   };
@@ -1628,6 +2054,9 @@ export default function App() {
       )
     );
     if (persist) {
+      if (cloudContext) {
+        runCloudTask(fsUpdatePatientCustomPrices(cloudContext.clinicId, patientId, nextCustom));
+      }
       triggerToast('Tabela personalizada do paciente atualizada!');
     }
   };
@@ -1645,6 +2074,9 @@ export default function App() {
         pat.id === selectedPatient.id ? { ...pat, odontogram: nextOdonto } : pat
       )
     );
+    if (cloudContext) {
+      runCloudTask(fsUpdatePatientOdontogram(cloudContext.clinicId, selectedPatient.id, nextOdonto));
+    }
     triggerToast(`Elemento ${toothNumber} marcado como "${TOOTH_STATUS_META[statusKey].label}".`);
   };
 
@@ -1672,6 +2104,9 @@ export default function App() {
       attachments: []
     };
     setPatients((prev) => [newPat, ...prev]);
+    if (cloudContext) {
+      runCloudTask(fsCreatePatient(cloudContext.clinicId, cloudContext.uid, newPat));
+    }
     setSelectedPatientId(newPat.id);
     setShowNewPatientModal(false);
     setNewPatientForm({ name: '', cpf: '', phone: '', birthDate: '1990-01-01', email: '' });
@@ -1723,6 +2158,9 @@ export default function App() {
           : pat
       )
     );
+    if (cloudContext) {
+      runCloudTask(fsCreateBudget(cloudContext.clinicId, cloudContext.uid, selectedPatient.id, createdBudget));
+    }
     setShowNewBudgetModal(false);
     setNewBudgetTitle('');
     setNewBudgetItems([]);
@@ -1756,6 +2194,9 @@ export default function App() {
           : pat
       )
     );
+    if (cloudContext) {
+      runCloudTask(fsCreateEvolution(cloudContext.clinicId, cloudContext.uid, selectedPatient.id, createdEvo));
+    }
     setShowNewEvolutionModal(false);
     setNewEvolutionForm({
       date: todayIso,
@@ -1794,6 +2235,11 @@ export default function App() {
             : pat
         )
       );
+      if (cloudContext) {
+        runCloudTask(
+          fsCreateAttachment(cloudContext.clinicId, cloudContext.uid, selectedPatient.id, newAttachment)
+        );
+      }
       setAttachmentNotesInput('');
       if (fileInputRef.current) fileInputRef.current.value = '';
       triggerToast(`Arquivo "${file.name}" anexado com sucesso!`);
@@ -1836,6 +2282,9 @@ export default function App() {
     setAppointments((prev) =>
       prev.map((apt) => (apt.id === aptId ? { ...apt, status: nextStatus } : apt))
     );
+    if (cloudContext) {
+      runCloudTask(fsUpdateAppointmentStatus(cloudContext.clinicId, aptId, nextStatus));
+    }
     triggerToast(`Consulta de ${target.patientName}: ${nextStatus}`);
   };
 
@@ -1843,6 +2292,9 @@ export default function App() {
     setAppointments((prev) =>
       prev.map((apt) => (apt.id === aptId ? { ...apt, time: newTime } : apt))
     );
+    if (cloudContext) {
+      runCloudTask(fsUpdateAppointmentTime(cloudContext.clinicId, aptId, newTime));
+    }
     triggerToast(`Agendamento reagendado com sucesso para as ${newTime}!`);
   };
 
@@ -1867,6 +2319,9 @@ export default function App() {
     };
 
     setAppointments((prev) => [...prev, created]);
+    if (cloudContext) {
+      runCloudTask(fsCreateAppointment(cloudContext.clinicId, cloudContext.uid, created));
+    }
     setShowNewAptModal(false);
     triggerToast(`Agendamento criado para ${pat.name} às ${created.time}!`);
   };
@@ -1892,6 +2347,9 @@ export default function App() {
     };
 
     setTransactions((prev) => [created, ...prev]);
+    if (cloudContext) {
+      runCloudTask(fsCreateTransaction(cloudContext.clinicId, cloudContext.uid, created));
+    }
     setShowNewTransactionModal(false);
     setNewTransactionForm({
       date: todayIso,
@@ -1921,6 +2379,9 @@ export default function App() {
         price: priceNum
       };
       setProcedures((prev) => [...prev, created]);
+      if (cloudContext) {
+        runCloudTask(fsCreateProcedure(cloudContext.clinicId, cloudContext.uid, created));
+      }
       triggerToast('Novo procedimento adicionado à tabela!');
     } else {
       const updatedFields = {
@@ -1933,6 +2394,9 @@ export default function App() {
       setProcedures((prev) =>
         prev.map((p) => (p.id === editingProcedureModal.id ? { ...p, ...updatedFields } : p))
       );
+      if (cloudContext) {
+        runCloudTask(fsUpdateProcedure(cloudContext.clinicId, editingProcedureModal.id, updatedFields));
+      }
       triggerToast('Procedimento atualizado!');
     }
     setEditingProcedureModal(null);
@@ -2227,6 +2691,38 @@ export default function App() {
               </div>
             </div>
 
+            <button
+              type="button"
+              onClick={handleGoogleLogin}
+              disabled={googleAuthLoading}
+              className="w-full py-3 px-4 min-h-[46px] rounded-xl bg-white hover:bg-[#faf7f7] border border-[var(--border-control)] hover:border-[#722637] text-[var(--ink-primary)] font-semibold text-sm flex items-center justify-center gap-2.5 transition-colors cursor-pointer shadow-2xs disabled:opacity-60"
+            >
+              <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z" />
+                <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z" />
+                <path fill="#FBBC05" d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z" />
+                <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z" />
+              </svg>
+              <span>{googleAuthLoading ? 'Conectando ao banco online...' : 'Continuar com Google (Banco Online)'}</span>
+            </button>
+
+            {googleAuthError && (
+              <div className="mt-2.5 p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700 space-y-2">
+                <p className="font-medium">{googleAuthError}</p>
+                {popupBlockedInIframe && typeof window !== 'undefined' && (
+                  <a
+                    href={window.location.href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 font-bold text-[#722637] underline"
+                  >
+                    Abrir em nova aba
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </a>
+                )}
+              </div>
+            )}
+
             <div className="my-5 flex items-center gap-3">
               <div className="h-px flex-1 bg-[var(--border-row)]" />
               <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
@@ -2401,6 +2897,17 @@ export default function App() {
               <p className="text-sm font-display font-bold text-white truncate">{authenticatedUser?.name}</p>
               <p className="text-xs text-[#cbb5b8] truncate">{authenticatedUser?.role}</p>
             </div>
+            {!cloudContext && (
+              <button
+                type="button"
+                onClick={handleGoogleLogin}
+                disabled={googleAuthLoading}
+                className="w-full flex items-center justify-center gap-2 py-2 px-3 min-h-[38px] rounded-lg bg-[#722637] hover:bg-[#8d3247] text-white text-xs font-semibold transition-colors cursor-pointer disabled:opacity-60"
+              >
+                <Cloud className="w-3.5 h-3.5" />
+                {googleAuthLoading ? 'Conectando...' : 'Conectar Banco Online'}
+              </button>
+            )}
             <button
               type="button"
               onClick={handleLogout}
@@ -2555,6 +3062,25 @@ export default function App() {
               patients={patients}
               dentists={dentists}
               preselectedPatientId={preselectedDocPatientId}
+              remoteTemplates={remoteTemplates}
+              remoteClinicName={remoteClinicName}
+              onSaveRemoteTemplate={(tpl) => {
+                if (cloudContext) {
+                  runCloudTask(fsSaveDocumentTemplate(cloudContext.clinicId, cloudContext.uid, tpl));
+                }
+              }}
+              onDeleteRemoteTemplate={(tplId) => {
+                if (cloudContext) {
+                  runCloudTask(fsDeleteDocumentTemplate(cloudContext.clinicId, tplId));
+                }
+              }}
+              onSaveRemoteClinicName={(nextName) => {
+                if (cloudContext) {
+                  runCloudTask(
+                    fsSaveWorkspaceClinicInfo(cloudContext.clinicId, nextName, CLINIC_INFO.email)
+                  );
+                }
+              }}
             />
           )}
           {/* ================================================================
@@ -4577,6 +5103,11 @@ export default function App() {
                                         item.id === tr.id ? { ...item, status: nextStatus } : item
                                       )
                                     );
+                                    if (cloudContext) {
+                                      runCloudTask(
+                                        fsUpdateTransactionStatus(cloudContext.clinicId, tr.id, nextStatus)
+                                      );
+                                    }
                                     triggerToast('Status de pagamento atualizado!');
                                   }}
                                   className={`px-2.5 py-1 rounded-full text-xs font-bold cursor-pointer ${
@@ -4875,6 +5406,9 @@ export default function App() {
                               }
                               if (confirm(`Deseja excluir o profissional ${item.dentist.name}?`)) {
                                 setDentists((prev) => prev.filter((d) => d.id !== item.dentist.id));
+                                if (cloudContext) {
+                                  runCloudTask(fsDeleteDentist(cloudContext.clinicId, item.dentist.id));
+                                }
                                 triggerToast('Profissional removido com sucesso.', 'info');
                               }
                             }}
@@ -6657,6 +7191,11 @@ export default function App() {
                       d.id === editingProfessionalId ? { ...d, ...updatedDentist } : d
                     )
                   );
+                  if (cloudContext) {
+                    runCloudTask(
+                      fsUpdateDentist(cloudContext.clinicId, editingProfessionalId, updatedDentist)
+                    );
+                  }
                   triggerToast('Profissional atualizado com sucesso!');
                 } else {
                   const newDentist = {
@@ -6668,6 +7207,11 @@ export default function App() {
                     commissionRate: rate
                   };
                   setDentists((prev) => [...prev, newDentist]);
+                  if (cloudContext) {
+                    runCloudTask(
+                      fsCreateDentist(cloudContext.clinicId, cloudContext.uid, newDentist)
+                    );
+                  }
                   triggerToast(`Profissional ${newDentist.name} cadastrado com sucesso!`);
                 }
                 setShowProfessionalModal(false);

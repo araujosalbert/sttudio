@@ -1,0 +1,293 @@
+{
+  "entities": {
+    "ClinicWorkspace": {
+      "title": "ClinicWorkspace",
+      "description": "Root workspace document for a dental clinic storing clinic profile and LGPD acceptance metadata.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "clinicName": { "type": "string", "maxLength": 200 },
+        "clinicEmail": { "type": "string", "maxLength": 200 },
+        "lgpdAccepted": { "type": "boolean" },
+        "lgpdAcceptedAt": { "type": "string", "maxLength": 64 },
+        "lgpdAcceptedBy": { "type": "string", "maxLength": 200 },
+        "lgpdVersion": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "clinicName", "createdAt", "updatedAt"]
+    },
+    "Dentist": {
+      "title": "Dentist",
+      "description": "Dental professional with CRO registration, specialty, and commission rate.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 200 },
+        "cro": { "type": "string", "maxLength": 100 },
+        "specialty": { "type": "string", "maxLength": 150 },
+        "color": { "type": "string", "maxLength": 40 },
+        "commissionRate": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "name", "cro", "specialty", "commissionRate", "createdAt", "updatedAt"]
+    },
+    "ClinicUser": {
+      "title": "ClinicUser",
+      "description": "Staff user profile with role, access code, and allowed module identifiers.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 200 },
+        "email": { "type": "string", "maxLength": 200 },
+        "code": { "type": "string", "maxLength": 32 },
+        "role": { "type": "string", "maxLength": 80 },
+        "modules": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "name", "role", "modules", "createdAt", "updatedAt"]
+    },
+    "Procedure": {
+      "title": "Procedure",
+      "description": "Dental procedure catalog item with code, specialty, duration, and price.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "code": { "type": "string", "maxLength": 40 },
+        "name": { "type": "string", "maxLength": 250 },
+        "specialty": { "type": "string", "maxLength": 100 },
+        "duration": { "type": "number" },
+        "price": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "code", "name", "specialty", "duration", "price", "createdAt", "updatedAt"]
+    },
+    "Patient": {
+      "title": "Patient",
+      "description": "Patient record with demographics, clinical alerts, anamnesis, odontogram, and custom pricing.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 200 },
+        "cpf": { "type": "string", "maxLength": 32 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "birthDate": { "type": "string", "maxLength": 32 },
+        "email": { "type": "string", "maxLength": 200 },
+        "alerts": { "type": "array" },
+        "lastVisit": { "type": "string", "maxLength": 32 },
+        "nextReturn": { "type": "string", "maxLength": 32 },
+        "customPrices": { "type": "object" },
+        "anamnesis": { "type": "object" },
+        "odontogram": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "name", "createdAt", "updatedAt"]
+    },
+    "PatientEvolution": {
+      "title": "PatientEvolution",
+      "description": "Clinical evolution entry and optional patient signature under a patient record.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "patientId": { "type": "string", "maxLength": 128 },
+        "date": { "type": "string", "maxLength": 32 },
+        "dentistId": { "type": "string", "maxLength": 128 },
+        "dentist": { "type": "string", "maxLength": 200 },
+        "procedure": { "type": "string", "maxLength": 300 },
+        "chargedValue": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 4000 },
+        "signatureDataUrl": { "type": "string", "maxLength": 120000 },
+        "signedAt": { "type": "string", "maxLength": 64 },
+        "signedBy": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "patientId", "date", "procedure", "chargedValue", "createdAt", "updatedAt"]
+    },
+    "PatientBudget": {
+      "title": "PatientBudget",
+      "description": "Treatment plan budget with items, discount, status, and authorization signature.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "patientId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 250 },
+        "dentistId": { "type": "string", "maxLength": 128 },
+        "date": { "type": "string", "maxLength": 32 },
+        "status": { "type": "string", "enum": ["Em Aberto", "Fechado", "Cancelado"] },
+        "discount": { "type": "number" },
+        "closedAmount": { "type": "number" },
+        "items": { "type": "array" },
+        "authorizationSignatureUrl": { "type": "string", "maxLength": 120000 },
+        "authorizedAt": { "type": "string", "maxLength": 64 },
+        "authorizedBy": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "patientId", "title", "date", "status", "items", "createdAt", "updatedAt"]
+    },
+    "PatientAttachment": {
+      "title": "PatientAttachment",
+      "description": "Patient document or radiograph metadata and bounded data URL.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "patientId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 250 },
+        "category": { "type": "string", "maxLength": 100 },
+        "date": { "type": "string", "maxLength": 32 },
+        "size": { "type": "string", "maxLength": 40 },
+        "type": { "type": "string", "maxLength": 120 },
+        "url": { "type": "string", "maxLength": 850000 },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "patientId", "name", "date", "url", "createdAt", "updatedAt"]
+    },
+    "Appointment": {
+      "title": "Appointment",
+      "description": "Clinic calendar appointment.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "date": { "type": "string", "maxLength": 32 },
+        "time": { "type": "string", "maxLength": 16 },
+        "duration": { "type": "number" },
+        "patientId": { "type": "string", "maxLength": 128 },
+        "patientName": { "type": "string", "maxLength": 200 },
+        "dentistId": { "type": "string", "maxLength": 128 },
+        "procedureId": { "type": "string", "maxLength": 128 },
+        "procedureName": { "type": "string", "maxLength": 250 },
+        "status": { "type": "string", "maxLength": 40 },
+        "notes": { "type": "string", "maxLength": 2000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "date", "time", "patientName", "status", "createdAt", "updatedAt"]
+    },
+    "Transaction": {
+      "title": "Transaction",
+      "description": "Financial cash-flow entry.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "date": { "type": "string", "maxLength": 32 },
+        "monthKey": { "type": "string", "maxLength": 16 },
+        "description": { "type": "string", "maxLength": 300 },
+        "category": { "type": "string", "maxLength": 120 },
+        "type": { "type": "string", "enum": ["income", "expense"] },
+        "amount": { "type": "number" },
+        "status": { "type": "string", "enum": ["Pago", "Pendente"] },
+        "method": { "type": "string", "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "date", "monthKey", "description", "type", "amount", "status", "createdAt", "updatedAt"]
+    },
+    "FixedCost": {
+      "title": "FixedCost",
+      "description": "Monthly fixed clinic cost configuration.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 200 },
+        "category": { "type": "string", "maxLength": 100 },
+        "amount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "name", "category", "amount", "createdAt", "updatedAt"]
+    },
+    "PaidCommission": {
+      "title": "PaidCommission",
+      "description": "Record of paid monthly commission for a dentist.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "dentistId": { "type": "string", "maxLength": 128 },
+        "monthKey": { "type": "string", "maxLength": 16 },
+        "paidAt": { "type": "string", "maxLength": 32 },
+        "amount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "dentistId", "monthKey", "paidAt", "amount", "createdAt", "updatedAt"]
+    },
+    "DocumentTemplate": {
+      "title": "DocumentTemplate",
+      "description": "Custom letterhead document template created in the clinic editor.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 200 },
+        "category": { "type": "string", "maxLength": 80 },
+        "docTitle": { "type": "string", "maxLength": 200 },
+        "includePatientSig": { "type": "boolean" },
+        "includeDentistLine": { "type": "boolean" },
+        "bodyHtml": { "type": "string", "maxLength": 100000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "name", "bodyHtml", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/clinics/{clinicId}": {
+      "schema": { "$ref": "#/entities/ClinicWorkspace" },
+      "description": "Root clinic workspace settings and LGPD acceptance."
+    },
+    "/clinics/{clinicId}/dentists/{dentistId}": {
+      "schema": { "$ref": "#/entities/Dentist" },
+      "description": "Dentist roster and commission configuration."
+    },
+    "/clinics/{clinicId}/users/{userId}": {
+      "schema": { "$ref": "#/entities/ClinicUser" },
+      "description": "Staff users, roles, access codes, and permitted modules."
+    },
+    "/clinics/{clinicId}/procedures/{procedureId}": {
+      "schema": { "$ref": "#/entities/Procedure" },
+      "description": "Clinic procedure catalog and pricing."
+    },
+    "/clinics/{clinicId}/patients/{patientId}": {
+      "schema": { "$ref": "#/entities/Patient" },
+      "description": "Patient records, anamnesis, odontogram, and custom pricing."
+    },
+    "/clinics/{clinicId}/patients/{patientId}/evolutions/{evolutionId}": {
+      "schema": { "$ref": "#/entities/PatientEvolution" },
+      "description": "Clinical evolution entries and signatures."
+    },
+    "/clinics/{clinicId}/patients/{patientId}/budgets/{budgetId}": {
+      "schema": { "$ref": "#/entities/PatientBudget" },
+      "description": "Patient treatment plan budgets and authorizations."
+    },
+    "/clinics/{clinicId}/patients/{patientId}/attachments/{attachmentId}": {
+      "schema": { "$ref": "#/entities/PatientAttachment" },
+      "description": "Patient attachments and radiographs."
+    },
+    "/clinics/{clinicId}/appointments/{appointmentId}": {
+      "schema": { "$ref": "#/entities/Appointment" },
+      "description": "Clinic appointments."
+    },
+    "/clinics/{clinicId}/transactions/{transactionId}": {
+      "schema": { "$ref": "#/entities/Transaction" },
+      "description": "Financial transactions."
+    },
+    "/clinics/{clinicId}/fixedCosts/{costId}": {
+      "schema": { "$ref": "#/entities/FixedCost" },
+      "description": "Monthly fixed clinic costs."
+    },
+    "/clinics/{clinicId}/paidCommissions/{commissionKey}": {
+      "schema": { "$ref": "#/entities/PaidCommission" },
+      "description": "Paid dentist commissions keyed by dentistId_monthKey."
+    },
+    "/clinics/{clinicId}/documentTemplates/{templateId}": {
+      "schema": { "$ref": "#/entities/DocumentTemplate" },
+      "description": "Custom letterhead document templates."
+    }
+  }
+}

@@ -1,0 +1,537 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Hardened global primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isClinicAuthorized(clinicId) {
+      return isVerifiedUser() && (
+        clinicId == request.auth.uid ||
+        (clinicId == 'sttudio-sorriso' && request.auth.token.email != null && request.auth.token.email.lower() == 'sttudiosorriso@gmail.com')
+      );
+    }
+
+    function clinicDocPath(clinicId) {
+      return /databases/$(database)/documents/clinics/$(clinicId);
+    }
+
+    function isClinicMasterOwner(clinicId) {
+      return isClinicAuthorized(clinicId)
+        && exists(clinicDocPath(clinicId))
+        && get(clinicDocPath(clinicId)).data.ownerUid == request.auth.uid;
+    }
+
+    function isOwnerDoc(data) {
+      return data.ownerUid is string && data.ownerUid == request.auth.uid;
+    }
+
+    function hasImmutableCreateMeta(data) {
+      return data.ownerUid is string
+        && data.ownerUid == request.auth.uid
+        && data.createdAt == request.time
+        && data.updatedAt == request.time;
+    }
+
+    function hasValidUpdateMeta() {
+      return incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+    }
+
+    // 3. Entity validators
+    function isValidClinicWorkspace(data) {
+      return data.keys().hasAll(['ownerUid', 'clinicName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'ownerUid', 'clinicName', 'clinicEmail',
+          'lgpdAccepted', 'lgpdAcceptedAt', 'lgpdAcceptedBy', 'lgpdVersion',
+          'createdAt', 'updatedAt'
+        ])
+        && data.ownerUid is string && data.ownerUid == request.auth.uid
+        && data.clinicName is string && data.clinicName.size() >= 1 && data.clinicName.size() <= 200
+        && (!('clinicEmail' in data) || (data.clinicEmail is string && data.clinicEmail.size() <= 200))
+        && (!('lgpdAccepted' in data) || data.lgpdAccepted is bool)
+        && (!('lgpdAcceptedAt' in data) || data.lgpdAcceptedAt == null || (data.lgpdAcceptedAt is string && data.lgpdAcceptedAt.size() <= 64))
+        && (!('lgpdAcceptedBy' in data) || data.lgpdAcceptedBy == null || (data.lgpdAcceptedBy is string && data.lgpdAcceptedBy.size() <= 200))
+        && (!('lgpdVersion' in data) || (data.lgpdVersion is string && data.lgpdVersion.size() <= 40))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDentist(data) {
+      return data.keys().hasAll(['ownerUid', 'name', 'cro', 'specialty', 'commissionRate', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerUid', 'name', 'cro', 'specialty', 'color', 'commissionRate', 'createdAt', 'updatedAt'])
+        && data.ownerUid is string && data.ownerUid == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 200
+        && data.cro is string && data.cro.size() <= 100
+        && data.specialty is string && data.specialty.size() <= 150
+        && (!('color' in data) || (data.color is string && data.color.size() <= 40))
+        && data.commissionRate is number && data.commissionRate >= 0 && data.commissionRate <= 100
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidClinicUser(data) {
+      return data.keys().hasAll(['ownerUid', 'name', 'role', 'modules', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerUid', 'name', 'email', 'code', 'role', 'modules', 'createdAt', 'updatedAt'])
+        && data.ownerUid is string && data.ownerUid == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 200
+        && (!('email' in data) || (data.email is string && data.email.size() <= 200))
+        && (!('code' in data) || (data.code is string && data.code.size() <= 32))
+        && data.role is string && data.role.size() >= 1 && data.role.size() <= 80
+        && data.modules is list && data.modules.size() >= 1 && data.modules.size() <= 12
+        && data.modules.hasOnly(['dashboard', 'agenda', 'patients', 'prices', 'finance', 'commissions', 'operations', 'users', 'lgpd'])
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProcedure(data) {
+      return data.keys().hasAll(['ownerUid', 'code', 'name', 'specialty', 'duration', 'price', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerUid', 'code', 'name', 'specialty', 'duration', 'price', 'createdAt', 'updatedAt'])
+        && data.ownerUid is string && data.ownerUid == request.auth.uid
+        && data.code is string && data.code.size() <= 40
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 250
+        && data.specialty is string && data.specialty.size() >= 1 && data.specialty.size() <= 100
+        && data.duration is number && data.duration >= 5 && data.duration <= 600
+        && data.price is number && data.price >= 0 && data.price <= 1000000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPatient(data) {
+      return data.keys().hasAll(['ownerUid', 'name', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'ownerUid', 'name', 'cpf', 'phone', 'birthDate', 'email',
+          'alerts', 'lastVisit', 'nextReturn', 'customPrices', 'anamnesis', 'odontogram',
+          'createdAt', 'updatedAt'
+        ])
+        && data.ownerUid is string && data.ownerUid == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 200
+        && (!('cpf' in data) || (data.cpf is string && data.cpf.size() <= 32))
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 40))
+        && (!('birthDate' in data) || (data.birthDate is string && data.birthDate.size() <= 32))
+        && (!('email' in data) || (data.email is string && data.email.size() <= 200))
+        && (!('alerts' in data) || (data.alerts is list && data.alerts.size() <= 25 && (data.alerts.size() == 0 || (data.alerts[0] is string && data.alerts[0].size() <= 200))))
+        && (!('lastVisit' in data) || (data.lastVisit is string && data.lastVisit.size() <= 32))
+        && (!('nextReturn' in data) || (data.nextReturn is string && data.nextReturn.size() <= 32))
+        && (!('customPrices' in data) || (data.customPrices is map && data.customPrices.size() <= 200))
+        && (!('anamnesis' in data) || (data.anamnesis is map && data.anamnesis.size() <= 30))
+        && (!('odontogram' in data) || (data.odontogram is map && data.odontogram.size() <= 40))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEvolution(data, patientId) {
+      return data.keys().hasAll(['ownerUid', 'patientId', 'date', 'procedure', 'chargedValue', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'ownerUid', 'patientId', 'date', 'dentistId', 'dentist', 'procedure',
+          'chargedValue', 'notes', 'signatureDataUrl', 'signedAt', 'signedBy',
+          'createdAt', 'updatedAt'
+        ])
+        && data.ownerUid is string && data.ownerUid == request.auth.uid
+        && data.patientId is string && data.patientId == patientId
+        && data.date is string && data.date.size() <= 32
+        && (!('dentistId' in data) || (data.dentistId is string && data.dentistId.size() <= 128))
+        && (!('dentist' in data) || (data.dentist is string && data.dentist.size() <= 200))
+        && data.procedure is string && data.procedure.size() >= 1 && data.procedure.size() <= 300
+        && data.chargedValue is number && data.chargedValue >= 0 && data.chargedValue <= 1000000
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 4000))
+        && (!('signatureDataUrl' in data) || data.signatureDataUrl == null || (data.signatureDataUrl is string && data.signatureDataUrl.size() <= 120000))
+        && (!('signedAt' in data) || data.signedAt == null || (data.signedAt is string && data.signedAt.size() <= 64))
+        && (!('signedBy' in data) || data.signedBy == null || (data.signedBy is string && data.signedBy.size() <= 200))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBudget(data, patientId) {
+      return data.keys().hasAll(['ownerUid', 'patientId', 'title', 'date', 'status', 'items', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'ownerUid', 'patientId', 'title', 'dentistId', 'date', 'status',
+          'discount', 'closedAmount', 'items',
+          'authorizationSignatureUrl', 'authorizedAt', 'authorizedBy',
+          'createdAt', 'updatedAt'
+        ])
+        && data.ownerUid is string && data.ownerUid == request.auth.uid
+        && data.patientId is string && data.patientId == patientId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 250
+        && (!('dentistId' in data) || (data.dentistId is string && data.dentistId.size() <= 128))
+        && data.date is string && data.date.size() <= 32
+        && data.status in ['Em Aberto', 'Fechado', 'Cancelado']
+        && (!('discount' in data) || (data.discount is number && data.discount >= 0 && data.discount <= 1000000))
+        && (!('closedAmount' in data) || (data.closedAmount is number && data.closedAmount >= 0 && data.closedAmount <= 1000000))
+        && data.items is list && data.items.size() >= 1 && data.items.size() <= 50 && data.items[0] is map
+        && (!('authorizationSignatureUrl' in data) || data.authorizationSignatureUrl == null || (data.authorizationSignatureUrl is string && data.authorizationSignatureUrl.size() <= 120000))
+        && (!('authorizedAt' in data) || data.authorizedAt == null || (data.authorizedAt is string && data.authorizedAt.size() <= 64))
+        && (!('authorizedBy' in data) || data.authorizedBy == null || (data.authorizedBy is string && data.authorizedBy.size() <= 200))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAttachment(data, patientId) {
+      return data.keys().hasAll(['ownerUid', 'patientId', 'name', 'date', 'url', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'ownerUid', 'patientId', 'name', 'category', 'date', 'size', 'type', 'url', 'notes',
+          'createdAt', 'updatedAt'
+        ])
+        && data.ownerUid is string && data.ownerUid == request.auth.uid
+        && data.patientId is string && data.patientId == patientId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 250
+        && (!('category' in data) || (data.category is string && data.category.size() <= 100))
+        && data.date is string && data.date.size() <= 32
+        && (!('size' in data) || (data.size is string && data.size.size() <= 40))
+        && (!('type' in data) || (data.type is string && data.type.size() <= 120))
+        && data.url is string && data.url.size() >= 1 && data.url.size() <= 850000
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 1000))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAppointment(data) {
+      return data.keys().hasAll(['ownerUid', 'date', 'time', 'patientName', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'ownerUid', 'date', 'time', 'duration', 'patientId', 'patientName',
+          'dentistId', 'procedureId', 'procedureName', 'status', 'notes',
+          'createdAt', 'updatedAt'
+        ])
+        && data.ownerUid is string && data.ownerUid == request.auth.uid
+        && data.date is string && data.date.size() <= 32
+        && data.time is string && data.time.size() <= 16
+        && (!('duration' in data) || (data.duration is number && data.duration >= 5 && data.duration <= 600))
+        && (!('patientId' in data) || (data.patientId is string && data.patientId.size() <= 128))
+        && data.patientName is string && data.patientName.size() >= 1 && data.patientName.size() <= 200
+        && (!('dentistId' in data) || (data.dentistId is string && data.dentistId.size() <= 128))
+        && (!('procedureId' in data) || (data.procedureId is string && data.procedureId.size() <= 128))
+        && (!('procedureName' in data) || (data.procedureName is string && data.procedureName.size() <= 250))
+        && data.status is string && data.status.size() >= 1 && data.status.size() <= 40
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 2000))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTransaction(data) {
+      return data.keys().hasAll(['ownerUid', 'date', 'monthKey', 'description', 'type', 'amount', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'ownerUid', 'date', 'monthKey', 'description', 'category', 'type',
+          'amount', 'status', 'method', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerUid is string && data.ownerUid == request.auth.uid
+        && data.date is string && data.date.size() <= 32
+        && data.monthKey is string && data.monthKey.size() <= 16
+        && data.description is string && data.description.size() >= 1 && data.description.size() <= 300
+        && (!('category' in data) || (data.category is string && data.category.size() <= 120))
+        && data.type in ['income', 'expense']
+        && data.amount is number && data.amount >= 0 && data.amount <= 10000000
+        && data.status in ['Pago', 'Pendente']
+        && (!('method' in data) || (data.method is string && data.method.size() <= 80))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFixedCost(data) {
+      return data.keys().hasAll(['ownerUid', 'name', 'category', 'amount', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerUid', 'name', 'category', 'amount', 'createdAt', 'updatedAt'])
+        && data.ownerUid is string && data.ownerUid == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 200
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 100
+        && data.amount is number && data.amount >= 0 && data.amount <= 10000000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPaidCommission(data) {
+      return data.keys().hasAll(['ownerUid', 'dentistId', 'monthKey', 'paidAt', 'amount', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerUid', 'dentistId', 'monthKey', 'paidAt', 'amount', 'createdAt', 'updatedAt'])
+        && data.ownerUid is string && data.ownerUid == request.auth.uid
+        && data.dentistId is string && data.dentistId.size() >= 1 && data.dentistId.size() <= 128
+        && data.monthKey is string && data.monthKey.size() <= 16
+        && data.paidAt is string && data.paidAt.size() <= 32
+        && data.amount is number && data.amount >= 0 && data.amount <= 10000000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDocumentTemplate(data) {
+      return data.keys().hasAll(['ownerUid', 'name', 'bodyHtml', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'ownerUid', 'name', 'category', 'docTitle',
+          'includePatientSig', 'includeDentistLine', 'bodyHtml',
+          'createdAt', 'updatedAt'
+        ])
+        && data.ownerUid is string && data.ownerUid == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 200
+        && (!('category' in data) || (data.category is string && data.category.size() <= 80))
+        && (!('docTitle' in data) || (data.docTitle is string && data.docTitle.size() <= 200))
+        && (!('includePatientSig' in data) || data.includePatientSig is bool)
+        && (!('includeDentistLine' in data) || data.includeDentistLine is bool)
+        && data.bodyHtml is string && data.bodyHtml.size() <= 100000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // 4. Match blocks
+    match /clinics/{clinicId} {
+      allow get: if isValidId(clinicId) && isClinicAuthorized(clinicId);
+      allow list: if isClinicAuthorized(clinicId) && isOwnerDoc(existing());
+      allow create: if isValidId(clinicId)
+        && isClinicAuthorized(clinicId)
+        && isValidClinicWorkspace(incoming())
+        && hasImmutableCreateMeta(incoming());
+      allow update: if isValidId(clinicId)
+        && isClinicAuthorized(clinicId)
+        && isValidClinicWorkspace(incoming())
+        && isOwnerDoc(existing())
+        && hasValidUpdateMeta()
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['clinicName', 'clinicEmail', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['lgpdAccepted', 'lgpdAcceptedAt', 'lgpdAcceptedBy', 'lgpdVersion', 'updatedAt'])
+        );
+      allow delete: if false;
+
+      match /dentists/{dentistId} {
+        allow get: if isValidId(clinicId) && isValidId(dentistId) && isClinicMasterOwner(clinicId);
+        allow list: if isValidId(clinicId) && isClinicAuthorized(clinicId) && isOwnerDoc(existing());
+        allow create: if isValidId(clinicId) && isValidId(dentistId)
+          && isClinicAuthorized(clinicId)
+          && isValidDentist(incoming())
+          && hasImmutableCreateMeta(incoming())
+          && exists(clinicDocPath(clinicId))
+          && get(clinicDocPath(clinicId)).data.ownerUid == request.auth.uid;
+        allow update: if isValidId(clinicId) && isValidId(dentistId)
+          && isClinicMasterOwner(clinicId)
+          && isValidDentist(incoming())
+          && isOwnerDoc(existing())
+          && hasValidUpdateMeta()
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['commissionRate', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'cro', 'specialty', 'color', 'commissionRate', 'updatedAt'])
+          );
+        allow delete: if isValidId(clinicId) && isValidId(dentistId) && isClinicMasterOwner(clinicId) && isOwnerDoc(existing());
+      }
+
+      match /users/{userId} {
+        allow get: if isValidId(clinicId) && isValidId(userId) && isClinicMasterOwner(clinicId);
+        allow list: if isValidId(clinicId) && isClinicAuthorized(clinicId) && isOwnerDoc(existing());
+        allow create: if isValidId(clinicId) && isValidId(userId)
+          && isClinicAuthorized(clinicId)
+          && isValidClinicUser(incoming())
+          && hasImmutableCreateMeta(incoming())
+          && exists(clinicDocPath(clinicId))
+          && get(clinicDocPath(clinicId)).data.ownerUid == request.auth.uid;
+        allow update: if isValidId(clinicId) && isValidId(userId)
+          && isClinicMasterOwner(clinicId)
+          && isValidClinicUser(incoming())
+          && isOwnerDoc(existing())
+          && hasValidUpdateMeta()
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'code', 'role', 'modules', 'updatedAt']);
+        allow delete: if isValidId(clinicId) && isValidId(userId) && isClinicMasterOwner(clinicId) && isOwnerDoc(existing());
+      }
+
+      match /procedures/{procedureId} {
+        allow get: if isValidId(clinicId) && isValidId(procedureId) && isClinicMasterOwner(clinicId);
+        allow list: if isValidId(clinicId) && isClinicAuthorized(clinicId) && isOwnerDoc(existing());
+        allow create: if isValidId(clinicId) && isValidId(procedureId)
+          && isClinicAuthorized(clinicId)
+          && isValidProcedure(incoming())
+          && hasImmutableCreateMeta(incoming())
+          && exists(clinicDocPath(clinicId))
+          && get(clinicDocPath(clinicId)).data.ownerUid == request.auth.uid;
+        allow update: if isValidId(clinicId) && isValidId(procedureId)
+          && isClinicMasterOwner(clinicId)
+          && isValidProcedure(incoming())
+          && isOwnerDoc(existing())
+          && hasValidUpdateMeta()
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['price', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['code', 'name', 'specialty', 'duration', 'price', 'updatedAt'])
+          );
+        allow delete: if isValidId(clinicId) && isValidId(procedureId) && isClinicMasterOwner(clinicId) && isOwnerDoc(existing());
+      }
+
+      match /patients/{patientId} {
+        allow get: if isValidId(clinicId) && isValidId(patientId) && isClinicMasterOwner(clinicId);
+        allow list: if isValidId(clinicId) && isClinicAuthorized(clinicId) && isOwnerDoc(existing());
+        allow create: if isValidId(clinicId) && isValidId(patientId)
+          && isClinicAuthorized(clinicId)
+          && isValidPatient(incoming())
+          && hasImmutableCreateMeta(incoming())
+          && exists(clinicDocPath(clinicId))
+          && get(clinicDocPath(clinicId)).data.ownerUid == request.auth.uid;
+        allow update: if isValidId(clinicId) && isValidId(patientId)
+          && isClinicMasterOwner(clinicId)
+          && isValidPatient(incoming())
+          && isOwnerDoc(existing())
+          && hasValidUpdateMeta()
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['odontogram', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['customPrices', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['anamnesis', 'alerts', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['lastVisit', 'nextReturn', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'cpf', 'phone', 'birthDate', 'email', 'updatedAt'])
+          );
+        allow delete: if isValidId(clinicId) && isValidId(patientId) && isClinicMasterOwner(clinicId) && isOwnerDoc(existing());
+
+        match /evolutions/{evolutionId} {
+          allow get: if isValidId(clinicId) && isValidId(patientId) && isValidId(evolutionId) && isClinicMasterOwner(clinicId);
+          allow list: if isValidId(clinicId) && isValidId(patientId) && isClinicAuthorized(clinicId) && isOwnerDoc(existing());
+          allow create: if isValidId(clinicId) && isValidId(patientId) && isValidId(evolutionId)
+            && isClinicAuthorized(clinicId)
+            && isValidEvolution(incoming(), patientId)
+            && hasImmutableCreateMeta(incoming())
+            && exists(/databases/$(database)/documents/clinics/$(clinicId)/patients/$(patientId))
+            && get(/databases/$(database)/documents/clinics/$(clinicId)/patients/$(patientId)).data.ownerUid == request.auth.uid;
+          allow update: if isValidId(clinicId) && isValidId(patientId) && isValidId(evolutionId)
+            && isClinicMasterOwner(clinicId)
+            && isValidEvolution(incoming(), patientId)
+            && isOwnerDoc(existing())
+            && hasValidUpdateMeta()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['signatureDataUrl', 'signedAt', 'signedBy', 'updatedAt']);
+          allow delete: if isValidId(clinicId) && isValidId(patientId) && isValidId(evolutionId) && isClinicMasterOwner(clinicId) && isOwnerDoc(existing());
+        }
+
+        match /budgets/{budgetId} {
+          allow get: if isValidId(clinicId) && isValidId(patientId) && isValidId(budgetId) && isClinicMasterOwner(clinicId);
+          allow list: if isValidId(clinicId) && isValidId(patientId) && isClinicAuthorized(clinicId) && isOwnerDoc(existing());
+          allow create: if isValidId(clinicId) && isValidId(patientId) && isValidId(budgetId)
+            && isClinicAuthorized(clinicId)
+            && isValidBudget(incoming(), patientId)
+            && hasImmutableCreateMeta(incoming())
+            && exists(/databases/$(database)/documents/clinics/$(clinicId)/patients/$(patientId))
+            && get(/databases/$(database)/documents/clinics/$(clinicId)/patients/$(patientId)).data.ownerUid == request.auth.uid;
+          allow update: if isValidId(clinicId) && isValidId(patientId) && isValidId(budgetId)
+            && isClinicMasterOwner(clinicId)
+            && isValidBudget(incoming(), patientId)
+            && isOwnerDoc(existing())
+            && hasValidUpdateMeta()
+            && (
+              (existing().status == 'Em Aberto' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'closedAmount', 'discount', 'updatedAt'])) ||
+              incoming().diff(existing()).affectedKeys().hasOnly(['authorizationSignatureUrl', 'authorizedAt', 'authorizedBy', 'updatedAt'])
+            );
+          allow delete: if isValidId(clinicId) && isValidId(patientId) && isValidId(budgetId) && isClinicMasterOwner(clinicId) && isOwnerDoc(existing());
+        }
+
+        match /attachments/{attachmentId} {
+          allow get: if isValidId(clinicId) && isValidId(patientId) && isValidId(attachmentId) && isClinicMasterOwner(clinicId);
+          allow list: if isValidId(clinicId) && isValidId(patientId) && isClinicAuthorized(clinicId) && isOwnerDoc(existing());
+          allow create: if isValidId(clinicId) && isValidId(patientId) && isValidId(attachmentId)
+            && isClinicAuthorized(clinicId)
+            && isValidAttachment(incoming(), patientId)
+            && hasImmutableCreateMeta(incoming())
+            && exists(/databases/$(database)/documents/clinics/$(clinicId)/patients/$(patientId))
+            && get(/databases/$(database)/documents/clinics/$(clinicId)/patients/$(patientId)).data.ownerUid == request.auth.uid;
+          allow update: if false;
+          allow delete: if isValidId(clinicId) && isValidId(patientId) && isValidId(attachmentId) && isClinicMasterOwner(clinicId) && isOwnerDoc(existing());
+        }
+      }
+
+      match /appointments/{appointmentId} {
+        allow get: if isValidId(clinicId) && isValidId(appointmentId) && isClinicMasterOwner(clinicId);
+        allow list: if isValidId(clinicId) && isClinicAuthorized(clinicId) && isOwnerDoc(existing());
+        allow create: if isValidId(clinicId) && isValidId(appointmentId)
+          && isClinicAuthorized(clinicId)
+          && isValidAppointment(incoming())
+          && hasImmutableCreateMeta(incoming())
+          && exists(clinicDocPath(clinicId))
+          && get(clinicDocPath(clinicId)).data.ownerUid == request.auth.uid;
+        allow update: if isValidId(clinicId) && isValidId(appointmentId)
+          && isClinicMasterOwner(clinicId)
+          && isValidAppointment(incoming())
+          && isOwnerDoc(existing())
+          && hasValidUpdateMeta()
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['time', 'date', 'updatedAt'])
+          );
+        allow delete: if isValidId(clinicId) && isValidId(appointmentId) && isClinicMasterOwner(clinicId) && isOwnerDoc(existing());
+      }
+
+      match /transactions/{transactionId} {
+        allow get: if isValidId(clinicId) && isValidId(transactionId) && isClinicMasterOwner(clinicId);
+        allow list: if isValidId(clinicId) && isClinicAuthorized(clinicId) && isOwnerDoc(existing());
+        allow create: if isValidId(clinicId) && isValidId(transactionId)
+          && isClinicAuthorized(clinicId)
+          && isValidTransaction(incoming())
+          && hasImmutableCreateMeta(incoming())
+          && exists(clinicDocPath(clinicId))
+          && get(clinicDocPath(clinicId)).data.ownerUid == request.auth.uid;
+        allow update: if isValidId(clinicId) && isValidId(transactionId)
+          && isClinicMasterOwner(clinicId)
+          && isValidTransaction(incoming())
+          && isOwnerDoc(existing())
+          && hasValidUpdateMeta()
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+        allow delete: if isValidId(clinicId) && isValidId(transactionId) && isClinicMasterOwner(clinicId) && isOwnerDoc(existing());
+      }
+
+      match /fixedCosts/{costId} {
+        allow get: if isValidId(clinicId) && isValidId(costId) && isClinicMasterOwner(clinicId);
+        allow list: if isValidId(clinicId) && isClinicAuthorized(clinicId) && isOwnerDoc(existing());
+        allow create: if isValidId(clinicId) && isValidId(costId)
+          && isClinicAuthorized(clinicId)
+          && isValidFixedCost(incoming())
+          && hasImmutableCreateMeta(incoming())
+          && exists(clinicDocPath(clinicId))
+          && get(clinicDocPath(clinicId)).data.ownerUid == request.auth.uid;
+        allow update: if isValidId(clinicId) && isValidId(costId)
+          && isClinicMasterOwner(clinicId)
+          && isValidFixedCost(incoming())
+          && isOwnerDoc(existing())
+          && hasValidUpdateMeta()
+          && incoming().diff(existing()).affectedKeys().hasOnly(['amount', 'updatedAt']);
+        allow delete: if isValidId(clinicId) && isValidId(costId) && isClinicMasterOwner(clinicId) && isOwnerDoc(existing());
+      }
+
+      match /paidCommissions/{commissionKey} {
+        allow get: if isValidId(clinicId) && isValidId(commissionKey) && isClinicMasterOwner(clinicId);
+        allow list: if isValidId(clinicId) && isClinicAuthorized(clinicId) && isOwnerDoc(existing());
+        allow create: if isValidId(clinicId) && isValidId(commissionKey)
+          && isClinicAuthorized(clinicId)
+          && isValidPaidCommission(incoming())
+          && hasImmutableCreateMeta(incoming())
+          && exists(clinicDocPath(clinicId))
+          && get(clinicDocPath(clinicId)).data.ownerUid == request.auth.uid;
+        allow update: if false;
+        allow delete: if isValidId(clinicId) && isValidId(commissionKey) && isClinicMasterOwner(clinicId) && isOwnerDoc(existing());
+      }
+
+      match /documentTemplates/{templateId} {
+        allow get: if isValidId(clinicId) && isValidId(templateId) && isClinicMasterOwner(clinicId);
+        allow list: if isValidId(clinicId) && isClinicAuthorized(clinicId) && isOwnerDoc(existing());
+        allow create: if isValidId(clinicId) && isValidId(templateId)
+          && isClinicAuthorized(clinicId)
+          && isValidDocumentTemplate(incoming())
+          && hasImmutableCreateMeta(incoming())
+          && exists(clinicDocPath(clinicId))
+          && get(clinicDocPath(clinicId)).data.ownerUid == request.auth.uid;
+        allow update: if isValidId(clinicId) && isValidId(templateId)
+          && isClinicMasterOwner(clinicId)
+          && isValidDocumentTemplate(incoming())
+          && isOwnerDoc(existing())
+          && hasValidUpdateMeta()
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'docTitle', 'includePatientSig', 'includeDentistLine', 'bodyHtml', 'updatedAt']);
+        allow delete: if isValidId(clinicId) && isValidId(templateId) && isClinicMasterOwner(clinicId) && isOwnerDoc(existing());
+      }
+    }
+  }
+}
