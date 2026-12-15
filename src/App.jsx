@@ -1514,9 +1514,7 @@ export default function App() {
     setFixedCosts((prev) =>
       prev.map((fc) => (fc.id === id ? { ...fc, amount: num } : fc))
     );
-    if (persist) {
-      runCloudTask(fsUpdateFixedCostAmount(cloudContext.clinicId, id, num));
-    }
+    // Persistência local gerenciada pelo estado global do aplicativo.
   };
 
   const handleAddFixedCost = (e) => {
