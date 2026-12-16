@@ -23,8 +23,26 @@ export const isSuperdbConfigured = () =>
       !superdbUrl.includes('seu-projeto')
   );
 
+// Fail the request on PostgREST errors. supabase-js otherwise returns many
+// database errors as { error } values; the workspace sync queue relies on
+// rejected promises so it can retain and retry failed writes.
+const checkedFetch = async (...args) => {
+  const response = await fetch(...args);
+  if (!response.ok) {
+    const payload = await response.clone().json().catch(() => null);
+    const message = payload?.message || payload?.error_description || payload?.hint ||
+      `SuperDB respondeu HTTP ${response.status}`;
+    throw new Error(message);
+  }
+  return response;
+};
+
 export const superdb = isSuperdbConfigured()
   ? createClient(superdbUrl, superdbAnonKey, {
-      auth: { persistSession: false }
+      auth: {
+        persistSession: false,
+        autoRefreshToken: false
+      },
+      global: { fetch: checkedFetch }
     })
   : null;
