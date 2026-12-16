@@ -1,6 +1,6 @@
-# Sttudio Sorriso
+# Sttudio
 
-Sistema de gestão odontológica desenvolvido com React e Vite.
+Sistema de gestão odontológica conectado diretamente ao **Firebase Firestore** (projeto `sttudio`).
 
 ## Requisitos
 
@@ -21,46 +21,17 @@ npm run build
 npm run preview
 ```
 
-## Banco de dados — Neon (PostgreSQL)
+## Banco de dados — Firebase Firestore
 
-O sistema sincroniza os dados em um projeto **Neon** chamado `sttudio`
-(região `sa-east-1`). O navegador **nunca** acessa o banco diretamente:
-toda leitura/escrita passa pelas funções serverless em `/api`
-(`workspace`, `op`, `mark-used`, `health`), que usam `DATABASE_URL`
-**somente no servidor**. Sem `DATABASE_URL`, o app continua funcionando
-em modo local (`localStorage`) e mostra um aviso de sincronização.
+O sistema sincroniza diretamente com o Cloud Firestore no projeto provisionado (`gen-lang-client-0632247840`), banco `ai-studio-sttudio-7a1e7ca7-0a84-4911-b4ea-a06dcf752c09`.
 
-### 1. Criar as tabelas
-
-O schema completo (13 tabelas: clínicas, dentistas, usuários,
-procedimentos, pacientes, evoluções, orçamentos, anexos, agenda,
-transações, custos fixos, comissões e modelos de documentos) está em
-[`neon_schema.sql`](./neon_schema.sql). Para aplicar em um projeto Neon:
-
-```bash
-cp .env.example .env   # preencha DATABASE_URL com a connection string do Neon
-npm run db:migrate
-```
-
-`DATABASE_URL` deve ser a connection string **pooled** do Neon
-(`...-pooler....neon.tech`). Nunca commite o `.env` real e nunca exponha
-essa variável com prefixo `VITE_`.
-
-### 2. Variáveis de ambiente
-
-| Variável | Onde | Descrição |
-| --- | --- | --- |
-| `DATABASE_URL` | servidor (`.env` local / Vercel) | Conexão PostgreSQL do Neon |
-| `VITE_NEON_API_ENABLED` | navegador (build) | `true` (padrão) sincroniza com `/api`; `false` roda 100% offline |
-
-### 3. Deploy na Vercel (produção)
-
-1. Cadastre `DATABASE_URL` em **Settings → Environment Variables**
-   (Production, Preview e Development) com a connection string do Neon.
-2. Faça push para a branch `main` — a Vercel faz o deploy do frontend
-   estático e das funções em `/api` automaticamente.
-3. Confira `https://sttudio.vercel.app/api/health` — deve retornar
-   `{"ok":true,"database":"neon",...}`.
-
-> O arquivo `supabase_schema.sql` é legado (migração anterior para o
-> Supabase) e não é mais usado pelo sistema.
+### Coleções do Firestore:
+- `clinics/sttudio`: Documento principal da clínica (LGPD, informações)
+- `clinics/sttudio/clinic_users`: Usuários e códigos de acesso PIN (`6945` e `5665`)
+- `clinics/sttudio/dentists`: Dentistas e profissionais da clínica
+- `clinics/sttudio/procedures`: Tabela de procedimentos e preços
+- `clinics/sttudio/patients`: Pacientes, prontuário, odontograma e evoluções
+- `clinics/sttudio/appointments`: Agenda inteligente
+- `clinics/sttudio/transactions`: Livro caixa e movimentações financeiras
+- `clinics/sttudio/fixed_costs`: Custos fixos mensais
+- `clinics/sttudio/document_templates`: Papel timbrado e modelos

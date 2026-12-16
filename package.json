@@ -7,11 +7,9 @@
     "dev": "vite --host 0.0.0.0",
     "build": "vite build",
     "preview": "vite preview --host 0.0.0.0",
-    "lint": "eslint .",
-    "db:migrate": "node scripts/migrate-neon.mjs"
+    "lint": "eslint ."
   },
   "dependencies": {
-    "@neondatabase/serverless": "^1.2.2",
     "@tailwindcss/vite": "^4.1.8",
     "@vitejs/plugin-react": "^4.3.4",
     "firebase": "^13.5.1",

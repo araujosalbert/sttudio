@@ -4,12 +4,12 @@ import PatientSearchSelect from './components/PatientSearchSelect.jsx';
 import { PWAInstallButton } from './components/PWAInstallButton.jsx';
 import { OfflineIndicator } from './components/OfflineIndicator.jsx';
 import { matchesPatientByNameOrCpf } from './utils/patientSearch.js';
-import { isNeonConfigured, CLINIC_OWNER_EMAIL } from './lib/neon';
+import { CLINIC_OWNER_EMAIL } from './lib/firebase';
 import {
   loadOrInitClinicWorkspace,
   markAccessCodeUsed,
-  executeDbOp
-} from './lib/clinicApi';
+  executeFirestoreOp as executeDbOp
+} from './lib/clinicFirestore';
 import { syncGoogleCalendarEvents } from './lib/googleCalendar';
 import {
   LayoutDashboard,
@@ -341,9 +341,7 @@ export default function App() {
       try {
         sessionStorage.setItem('sttudio_authenticated_user', JSON.stringify(operator));
       } catch (err) {}
-      if (isNeonConfigured()) {
-        markAccessCodeUsed(operator.id).catch(() => {});
-      }
+      markAccessCodeUsed(operator.id).catch(() => {});
       triggerToast(`Acesso autorizado: ${operator.name}`, 'success');
       setPinInput('');
       setPinError('');
@@ -945,9 +943,6 @@ export default function App() {
   }, []);
 
   const flushPendingSyncOps = useCallback(async () => {
-    if (!isNeonConfigured()) {
-      return { flushed: 0, remaining: 0 };
-    }
     if (flushingQueueRef.current) {
       return { flushed: 0, remaining: pendingSyncOpsRef.current.length };
     }
@@ -982,8 +977,6 @@ export default function App() {
 
   const queueCloudOps = useCallback(
     async (opsList) => {
-      if (!isNeonConfigured()) return true;
-
       const list = (Array.isArray(opsList) ? opsList : [opsList])
         .filter((op) => op && op.type)
         .map((op, idx) => ({
@@ -1024,8 +1017,6 @@ export default function App() {
 
   // Hidratação inicial do Neon (via API serverless em /api, usando DATABASE_URL no servidor)
   useEffect(() => {
-    if (!isNeonConfigured()) return undefined;
-
     let cancelled = false;
 
     const initNeon = async () => {

@@ -1,0 +1,127 @@
+{
+  "entities": {
+    "Clinic": {
+      "properties": {
+        "id": { "type": "string" },
+        "clinicName": { "type": "string" },
+        "clinicEmail": { "type": "string" },
+        "lgpdAcceptance": { "type": "object" }
+      }
+    },
+    "Dentist": {
+      "properties": {
+        "id": { "type": "string" },
+        "clinicId": { "type": "string" },
+        "name": { "type": "string" },
+        "cro": { "type": "string" },
+        "specialty": { "type": "string" },
+        "color": { "type": "string" },
+        "commissionRate": { "type": "number" }
+      }
+    },
+    "ClinicUser": {
+      "properties": {
+        "id": { "type": "string" },
+        "clinicId": { "type": "string" },
+        "name": { "type": "string" },
+        "email": { "type": "string" },
+        "code": { "type": "string" },
+        "role": { "type": "string" },
+        "modules": { "type": "array" },
+        "active": { "type": "boolean" }
+      }
+    },
+    "Procedure": {
+      "properties": {
+        "id": { "type": "string" },
+        "clinicId": { "type": "string" },
+        "code": { "type": "string" },
+        "name": { "type": "string" },
+        "specialty": { "type": "string" },
+        "duration": { "type": "number" },
+        "price": { "type": "number" }
+      }
+    },
+    "Patient": {
+      "properties": {
+        "id": { "type": "string" },
+        "clinicId": { "type": "string" },
+        "name": { "type": "string" },
+        "cpf": { "type": "string" },
+        "phone": { "type": "string" },
+        "birthDate": { "type": "string" },
+        "email": { "type": "string" },
+        "alerts": { "type": "array" },
+        "lastVisit": { "type": "string" },
+        "nextReturn": { "type": "string" },
+        "customPrices": { "type": "object" },
+        "anamnesis": { "type": "object" },
+        "odontogram": { "type": "object" }
+      }
+    },
+    "Appointment": {
+      "properties": {
+        "id": { "type": "string" },
+        "clinicId": { "type": "string" },
+        "date": { "type": "string" },
+        "time": { "type": "string" },
+        "duration": { "type": "number" },
+        "patientId": { "type": "string" },
+        "patientName": { "type": "string" },
+        "dentistId": { "type": "string" },
+        "procedureId": { "type": "string" },
+        "procedureName": { "type": "string" },
+        "status": { "type": "string" },
+        "notes": { "type": "string" }
+      }
+    },
+    "Transaction": {
+      "properties": {
+        "id": { "type": "string" },
+        "clinicId": { "type": "string" },
+        "date": { "type": "string" },
+        "monthKey": { "type": "string" },
+        "description": { "type": "string" },
+        "category": { "type": "string" },
+        "type": { "type": "string" },
+        "amount": { "type": "number" },
+        "status": { "type": "string" },
+        "method": { "type": "string" }
+      }
+    },
+    "FixedCost": {
+      "properties": {
+        "id": { "type": "string" },
+        "clinicId": { "type": "string" },
+        "name": { "type": "string" },
+        "category": { "type": "string" },
+        "amount": { "type": "number" }
+      }
+    },
+    "DocumentTemplate": {
+      "properties": {
+        "id": { "type": "string" },
+        "clinicId": { "type": "string" },
+        "name": { "type": "string" },
+        "category": { "type": "string" },
+        "docTitle": { "type": "string" },
+        "includePatientSig": { "type": "boolean" },
+        "includeDentistLine": { "type": "boolean" },
+        "bodyHtml": { "type": "string" }
+      }
+    }
+  },
+  "firestore": {
+    "paths": {
+      "clinics/{clinicId}": { "schema": "Clinic" },
+      "clinics/{clinicId}/dentists/{dentistId}": { "schema": "Dentist" },
+      "clinics/{clinicId}/clinic_users/{userId}": { "schema": "ClinicUser" },
+      "clinics/{clinicId}/procedures/{procedureId}": { "schema": "Procedure" },
+      "clinics/{clinicId}/patients/{patientId}": { "schema": "Patient" },
+      "clinics/{clinicId}/appointments/{appointmentId}": { "schema": "Appointment" },
+      "clinics/{clinicId}/transactions/{transactionId}": { "schema": "Transaction" },
+      "clinics/{clinicId}/fixed_costs/{costId}": { "schema": "FixedCost" },
+      "clinics/{clinicId}/document_templates/{templateId}": { "schema": "DocumentTemplate" }
+    }
+  }
+}
