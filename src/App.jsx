@@ -10,6 +10,7 @@ import {
   markAccessCodeUsed,
   executeDbOp
 } from './lib/clinicApi';
+import { syncGoogleCalendarEvents } from './lib/googleCalendar';
 import {
   LayoutDashboard,
   Calendar as CalendarIcon,
@@ -2134,6 +2135,53 @@ export default function App() {
     triggerToast(`Agendamento criado para ${pat.name} às ${created.time}!`);
   };
 
+  const handleSyncGoogleCalendar = async () => {
+    try {
+      triggerToast('Conectando ao Google Calendar...', 'info');
+      const items = await syncGoogleCalendarEvents();
+      let importedCount = 0;
+
+      for (const ev of items) {
+        if (!ev.start?.dateTime && !ev.start?.date) continue;
+        const startDateTime = ev.start.dateTime || ev.start.date;
+        const dateStr = startDateTime.slice(0, 10);
+        const timeStr = startDateTime.includes('T') ? startDateTime.split('T')[1].slice(0, 5) : '09:00';
+        const title = ev.summary || 'Evento do Google Calendar';
+
+        const exists = appointments.some(a => a.date === dateStr && a.patientName === title);
+        if (!exists) {
+          const created = {
+            id: `apt-gcal-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            date: dateStr,
+            time: timeStr,
+            duration: 45,
+            patientId: 'pat-gcal',
+            patientName: title,
+            dentistId: dentists[0]?.id || '',
+            procedureId: procedures[0]?.id || '',
+            procedureName: procedures[0]?.name || 'Consulta',
+            status: 'Agendado',
+            notes: ev.description || 'Importado do Google Calendar'
+          };
+          setAppointments(prev => [...prev, created]);
+          await queueCloudOps([
+            {
+              type: 'createAppointment',
+              label: `Importar ${title} do Google Calendar`,
+              args: [created]
+            }
+          ]);
+          importedCount++;
+        }
+      }
+
+      triggerToast(`Sincronização concluída! ${importedCount} evento(s) importado(s) do Google Calendar.`, 'success');
+    } catch (err) {
+      console.error('Erro ao sincronizar Google Calendar:', err);
+      triggerToast('Erro ao sincronizar com o Google Calendar. Verifique as permissões.', 'error');
+    }
+  };
+
   const handleCreateTransaction = (e) => {
     e.preventDefault();
     const amt = parseFloat(String(newTransactionForm.amount).replace(',', '.'));
@@ -3208,6 +3256,16 @@ export default function App() {
                       </option>
                     ))}
                   </select>
+
+                  <button
+                    type="button"
+                    onClick={handleSyncGoogleCalendar}
+                    className="inline-flex items-center gap-2 px-4 py-2 min-h-[42px] rounded-xl bg-white border border-[#722637] text-[#722637] hover:bg-[#f4eaec] text-sm font-semibold shadow-xs cursor-pointer"
+                    title="Importar eventos do Google Calendar"
+                  >
+                    <CalendarIcon className="w-4 h-4 text-[#722637]" />
+                    Sincronizar Google Agenda
+                  </button>
 
                   <button
                     type="button"
