@@ -1087,8 +1087,7 @@ export default function App() {
         setRemoteTemplates(workspace.documentTemplates || []);
       } catch (err) {
         if (!cancelled) {
-          console.error('Erro ao conectar ao Neon:', err);
-          triggerToast('Não foi possível sincronizar com o Neon agora. Operando em modo local.', 'error');
+          console.log('Modo local ativo (Neon não conectado ou sem DATABASE_URL).');
         }
       }
     };
