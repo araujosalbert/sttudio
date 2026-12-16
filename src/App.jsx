@@ -4,12 +4,12 @@ import PatientSearchSelect from './components/PatientSearchSelect.jsx';
 import { PWAInstallButton } from './components/PWAInstallButton.jsx';
 import { OfflineIndicator } from './components/OfflineIndicator.jsx';
 import { matchesPatientByNameOrCpf } from './utils/patientSearch.js';
-import { CLINIC_OWNER_EMAIL } from './lib/superdb';
+import { CLINIC_OWNER_EMAIL } from './lib/api';
 import {
   loadOrInitClinicWorkspace,
   markAccessCodeUsed,
-  executeSuperdbOp as executeDbOp
-} from './lib/clinicSuperdb';
+  executeDbOp
+} from './lib/api';
 import { syncGoogleCalendarEvents } from './lib/googleCalendar';
 import {
   LayoutDashboard,
@@ -430,30 +430,16 @@ export default function App() {
   };
 
 
-  const loadInitialState = () => {
-    try {
-      const saved = localStorage.getItem(STORAGE_KEY);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        return {
-          ...parsed,
-          users: ensureBuiltInUsers(parsed.users || DEFAULT_USERS_LIST)
-        };
-      }
-    } catch (e) {
-      console.error('Erro ao ler dados salvos:', e);
-    }
-    return {
-      procedures: DEFAULT_PROCEDURES,
-      patients: [],
-      appointments: [],
-      transactions: [],
-      dentists: INITIAL_DENTISTS,
-      fixedCosts: DEFAULT_FIXED_COSTS,
-      paidCommissions: {},
-      users: DEFAULT_USERS_LIST
-    };
-  };
+  const loadInitialState = () => ({
+    procedures: DEFAULT_PROCEDURES,
+    patients: [],
+    appointments: [],
+    transactions: [],
+    dentists: INITIAL_DENTISTS,
+    fixedCosts: DEFAULT_FIXED_COSTS,
+    paidCommissions: {},
+    users: DEFAULT_USERS_LIST
+  });
 
   const initial = useMemo(() => loadInitialState(), []);
   const todayIso = useMemo(() => getTodayIso(), []);
@@ -905,26 +891,6 @@ export default function App() {
   // Estados de Comissões
   const [commissionMonth, setCommissionMonth] = useState(todayIso.slice(0, 7));
 
-  // Persistência em localStorage
-  useEffect(() => {
-    try {
-      localStorage.setItem(
-        STORAGE_KEY,
-        JSON.stringify({
-          procedures,
-          patients,
-          appointments,
-          transactions,
-          dentists,
-          fixedCosts,
-          paidCommissions,
-          users
-        })
-      );
-    } catch (e) {
-      console.warn('Espaço no localStorage próximo do limite.', e);
-    }
-  }, [procedures, patients, appointments, transactions, dentists, fixedCosts, paidCommissions, users]);
 
   const triggerToast = useCallback((msg, type = 'success') => {
     setToast({ msg, type });
@@ -1061,7 +1027,8 @@ export default function App() {
         setRemoteTemplates(workspace.documentTemplates || []);
       } catch (err) {
         if (!cancelled) {
-          console.log('Modo local ativo (Neon não conectado ou sem DATABASE_URL).');
+          console.error('[Online DB] Erro ao sincronizar com banco online:', err);
+          triggerToast('Erro ao sincronizar com o banco online. Verifique a conexão.', 'error');
         }
       }
     };
