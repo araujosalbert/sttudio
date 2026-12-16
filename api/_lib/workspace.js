@@ -1,6 +1,6 @@
 import { q, qOne } from './db.js';
 
-export const CLINIC_ID = 'sttudio-sorriso';
+export const CLINIC_ID = 'sttudio';
 export const CLINIC_OWNER_EMAIL = 'sttudiosorriso@gmail.com';
 
 // ---------------------------------------------------------------------------

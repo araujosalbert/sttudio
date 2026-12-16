@@ -430,24 +430,6 @@ export default function App() {
     triggerToast('Sessão encerrada com segurança.', 'info');
   };
 
-  const handleAutoOwnerLogin = () => {
-    const ownerUser = {
-      id: 'usr-1',
-      name: CLINIC_INFO.dentistName,
-      email: CLINIC_OWNER_EMAIL,
-      role: `Cirurgiã-Dentista • ${CLINIC_INFO.dentistCro} (Administradora)`,
-      code: '5665',
-      modules: ALL_MODULE_IDS
-    };
-    setAuthenticatedUser(ownerUser);
-    try {
-      sessionStorage.setItem('sttudio_authenticated_user', JSON.stringify(ownerUser));
-    } catch {}
-    if (isNeonConfigured()) {
-      markAccessCodeUsed('usr-1').catch(() => {});
-    }
-    triggerToast('Acesso liberado como Sttudio Sorriso!', 'success');
-  };
 
   const loadInitialState = () => {
     try {
@@ -2577,17 +2559,8 @@ export default function App() {
             </form>
 
             <div className="mt-5 pt-4 border-t border-[var(--border-row)] space-y-3">
-              <button
-                type="button"
-                onClick={handleAutoOwnerLogin}
-                className="w-full py-2.5 px-4 min-h-[42px] rounded-xl bg-[#722637] hover:bg-[#5a1d2b] text-white font-semibold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-xs"
-              >
-                <ShieldCheck className="w-4 h-4 text-[#e6cdd0]" />
-                <span>Entrar automático como Sttudio Sorriso</span>
-              </button>
-
               <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--ink-muted)] pt-1">
-                <span>Identificação automática por código</span>
+                <span>Identificação por código de acesso</span>
                 <span className="font-semibold text-[var(--accent-wine)] tracking-wide">
                   {CLINIC_INFO.name}
                 </span>
