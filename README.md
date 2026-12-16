@@ -1,6 +1,6 @@
 # Sttudio
 
-Sistema de gestão odontológica conectado diretamente ao **Firebase Firestore** (projeto `sttudio`).
+Sistema de gestão odontológica conectado ao **SuperDB** (projeto `sttudio` em [app.superdb.com.br](https://app.superdb.com.br/projects)).
 
 ## Requisitos
 
@@ -21,17 +21,13 @@ npm run build
 npm run preview
 ```
 
-## Banco de dados — Firebase Firestore
+## Banco de dados — SuperDB (PostgreSQL)
 
-O sistema sincroniza diretamente com o Cloud Firestore no projeto provisionado (`gen-lang-client-0632247840`), banco `ai-studio-sttudio-7a1e7ca7-0a84-4911-b4ea-a06dcf752c09`.
-
-### Coleções do Firestore:
-- `clinics/sttudio`: Documento principal da clínica (LGPD, informações)
-- `clinics/sttudio/clinic_users`: Usuários e códigos de acesso PIN (`6945` e `5665`)
-- `clinics/sttudio/dentists`: Dentistas e profissionais da clínica
-- `clinics/sttudio/procedures`: Tabela de procedimentos e preços
-- `clinics/sttudio/patients`: Pacientes, prontuário, odontograma e evoluções
-- `clinics/sttudio/appointments`: Agenda inteligente
-- `clinics/sttudio/transactions`: Livro caixa e movimentações financeiras
-- `clinics/sttudio/fixed_costs`: Custos fixos mensais
-- `clinics/sttudio/document_templates`: Papel timbrado e modelos
+1. Crie o projeto `sttudio` no [SuperDB](https://app.superdb.com.br/projects).
+2. Abra o **SQL Editor** do projeto no SuperDB, copie e execute todo o conteúdo de [`superdb_schema.sql`](./superdb_schema.sql).
+3. Obtenha a URL do projeto e a chave Anônima pública (Anon Key) em Settings/API e configure no arquivo `.env` (baseado em `.env.example`):
+   ```env
+   VITE_SUPERDB_URL=https://seu-projeto.superdb.com.br
+   VITE_SUPERDB_ANON_KEY=sua-chave-anon-publica
+   ```
+4. Se o `.env` ainda não estiver preenchido, o sistema opera de forma resiliente em modo local (`localStorage`), mantendo os dados preservados no navegador.

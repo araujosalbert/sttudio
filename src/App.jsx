@@ -4,12 +4,12 @@ import PatientSearchSelect from './components/PatientSearchSelect.jsx';
 import { PWAInstallButton } from './components/PWAInstallButton.jsx';
 import { OfflineIndicator } from './components/OfflineIndicator.jsx';
 import { matchesPatientByNameOrCpf } from './utils/patientSearch.js';
-import { CLINIC_OWNER_EMAIL } from './lib/firebase';
+import { CLINIC_OWNER_EMAIL } from './lib/superdb';
 import {
   loadOrInitClinicWorkspace,
   markAccessCodeUsed,
-  executeFirestoreOp as executeDbOp
-} from './lib/clinicFirestore';
+  executeSuperdbOp as executeDbOp
+} from './lib/clinicSuperdb';
 import { syncGoogleCalendarEvents } from './lib/googleCalendar';
 import {
   LayoutDashboard,
