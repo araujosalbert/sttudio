@@ -144,7 +144,9 @@ function mapTemplateFromDb(row) {
 }
 
 export async function loadOrInitClinicWorkspace(defaults = {}) {
-  if (!isSuperdbConfigured() || !superdb) return null;
+  if (!isSuperdbConfigured() || !superdb) {
+    throw new Error('SuperDB não configurado. Defina VITE_SUPERDB_URL e VITE_SUPERDB_ANON_KEY.');
+  }
 
   try {
     const { data: clinicRow, error: clinicErr } = await superdb
@@ -328,13 +330,16 @@ export async function loadOrInitClinicWorkspace(defaults = {}) {
       documentTemplates
     };
   } catch (err) {
-    console.warn('SuperDB não conectado ou erro na leitura (operando em modo local):', err.message);
-    return null;
+    console.error('[SuperDB] Falha ao carregar o workspace:', err);
+    throw err;
   }
 }
 
 export async function markAccessCodeUsed(userId) {
-  if (!isSuperdbConfigured() || !superdb || !userId) return;
+  if (!userId) return;
+  if (!isSuperdbConfigured() || !superdb) {
+    throw new Error('SuperDB não configurado para registrar o acesso.');
+  }
   try {
     await superdb
       .from('clinic_users')
@@ -342,12 +347,16 @@ export async function markAccessCodeUsed(userId) {
       .eq('id', userId)
       .eq('clinic_id', CLINIC_ID);
   } catch (err) {
-    console.warn('Erro ao atualizar last_used_at no SuperDB:', err);
+    console.error('Erro ao atualizar last_used_at no SuperDB:', err);
+    throw err;
   }
 }
 
 export async function executeSuperdbOp(op) {
-  if (!isSuperdbConfigured() || !superdb || !op || !op.type) return;
+  if (!op || !op.type) return;
+  if (!isSuperdbConfigured() || !superdb) {
+    throw new Error('SuperDB não configurado. A operação não foi gravada.');
+  }
   const a = Array.isArray(op.args) ? op.args : [];
 
   try {
@@ -658,5 +667,6 @@ export async function executeSuperdbOp(op) {
     }
   } catch (err) {
     console.error(`Erro na operação SuperDB [${op.type}]:`, err);
+    throw err;
   }
 }
