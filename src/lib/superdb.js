@@ -3,23 +3,15 @@ import { createClient } from '@supabase/supabase-js';
 export const CLINIC_ID = 'sttudio';
 export const CLINIC_OWNER_EMAIL = 'sttudiosorriso@gmail.com';
 
-const superdbUrl = (
-  import.meta.env.VITE_SUPERDB_URL ||
-  import.meta.env.VITE_SUPABASE_URL ||
-  ''
-).trim();
+const superdbUrl = (import.meta.env.VITE_SUPERDB_URL || '').trim();
 
-const superdbAnonKey = (
-  import.meta.env.VITE_SUPERDB_ANON_KEY ||
-  import.meta.env.VITE_SUPABASE_ANON_KEY ||
-  ''
-).trim();
+const superdbAnonKey = (import.meta.env.VITE_SUPERDB_ANON_KEY || '').trim();
 
 export const isSuperdbConfigured = () =>
   Boolean(
     superdbUrl &&
       superdbAnonKey &&
-      superdbUrl.startsWith('http') &&
+      superdbUrl.startsWith('https://') &&
       !superdbUrl.includes('seu-projeto')
   );
 
