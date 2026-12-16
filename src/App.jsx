@@ -4,12 +4,12 @@ import PatientSearchSelect from './components/PatientSearchSelect.jsx';
 import { PWAInstallButton } from './components/PWAInstallButton.jsx';
 import { OfflineIndicator } from './components/OfflineIndicator.jsx';
 import { matchesPatientByNameOrCpf } from './utils/patientSearch.js';
-import { isSupabaseConfigured, CLINIC_OWNER_EMAIL } from './lib/supabase';
+import { isNeonConfigured, CLINIC_OWNER_EMAIL } from './lib/neon';
 import {
   loadOrInitClinicWorkspace,
   markAccessCodeUsed,
-  executeSupabaseOp
-} from './lib/clinicSupabase';
+  executeDbOp
+} from './lib/clinicApi';
 import {
   LayoutDashboard,
   Calendar as CalendarIcon,
@@ -308,7 +308,7 @@ export default function App() {
   const [pinError, setPinError] = useState('');
   const [showPin, setShowPin] = useState(false);
 
-  // Estado de Banco de Dados (Supabase via .env + fallback localStorage)
+  // Estado de Banco de Dados (Neon via .env + fallback localStorage)
   const [clinicNameRemote, setClinicNameRemote] = useState(CLINIC_INFO.name);
   const [remoteTemplates, setRemoteTemplates] = useState([]);
   const [accessCodes, setAccessCodes] = useState([]);
@@ -340,7 +340,7 @@ export default function App() {
       try {
         sessionStorage.setItem('sttudio_authenticated_user', JSON.stringify(operator));
       } catch (err) {}
-      if (isSupabaseConfigured()) {
+      if (isNeonConfigured()) {
         markAccessCodeUsed(operator.id).catch(() => {});
       }
       triggerToast(`Acesso autorizado: ${operator.name}`, 'success');
@@ -443,7 +443,7 @@ export default function App() {
     try {
       sessionStorage.setItem('sttudio_authenticated_user', JSON.stringify(ownerUser));
     } catch {}
-    if (isSupabaseConfigured()) {
+    if (isNeonConfigured()) {
       markAccessCodeUsed('usr-1').catch(() => {});
     }
     triggerToast('Acesso liberado como Sttudio Sorriso!', 'success');
@@ -962,7 +962,7 @@ export default function App() {
   }, []);
 
   const flushPendingSyncOps = useCallback(async () => {
-    if (!isSupabaseConfigured()) {
+    if (!isNeonConfigured()) {
       return { flushed: 0, remaining: 0 };
     }
     if (flushingQueueRef.current) {
@@ -981,12 +981,12 @@ export default function App() {
       while (remaining.length > 0) {
         const nextOp = remaining[0];
         try {
-          await executeSupabaseOp(nextOp);
+          await executeDbOp(nextOp);
           flushedCount += 1;
           remaining = remaining.slice(1);
           persistPendingQueue(remaining);
         } catch (err) {
-          console.error('Erro ao sincronizar pendência com Supabase:', err);
+          console.error('Erro ao sincronizar pendência com Neon:', err);
           break;
         }
       }
@@ -999,7 +999,7 @@ export default function App() {
 
   const queueCloudOps = useCallback(
     async (opsList) => {
-      if (!isSupabaseConfigured()) return true;
+      if (!isNeonConfigured()) return true;
 
       const list = (Array.isArray(opsList) ? opsList : [opsList])
         .filter((op) => op && op.type)
@@ -1016,14 +1016,14 @@ export default function App() {
       for (let i = 0; i < list.length; i++) {
         const op = list[i];
         try {
-          await executeSupabaseOp(op);
+          await executeDbOp(op);
         } catch (err) {
           const notSent = list.slice(i);
           persistPendingQueue([...pendingSyncOpsRef.current, ...notSent]);
-          console.error('Erro ao gravar no Supabase:', err);
+          console.error('Erro ao gravar no Neon:', err);
           setTimeout(() => {
             triggerToast(
-              `Não foi possível enviar "${op.label}" ao Supabase agora. Alteração guardada localmente para reenvio.`,
+              `Não foi possível enviar "${op.label}" ao Neon agora. Alteração guardada localmente para reenvio.`,
               'error'
             );
           }, 60);
@@ -1039,13 +1039,13 @@ export default function App() {
     [flushPendingSyncOps, persistPendingQueue, triggerToast]
   );
 
-  // Hidratação inicial do Supabase (quando VITE_SUPABASE_URL e VITE_SUPABASE_ANON_KEY estiverem configuradas)
+  // Hidratação inicial do Neon (via API serverless em /api, usando DATABASE_URL no servidor)
   useEffect(() => {
-    if (!isSupabaseConfigured()) return undefined;
+    if (!isNeonConfigured()) return undefined;
 
     let cancelled = false;
 
-    const initSupabase = async () => {
+    const initNeon = async () => {
       try {
         let workspace = await loadOrInitClinicWorkspace({
           clinicName: clinicNameRemote || CLINIC_INFO.name,
@@ -1087,13 +1087,13 @@ export default function App() {
         setRemoteTemplates(workspace.documentTemplates || []);
       } catch (err) {
         if (!cancelled) {
-          console.error('Erro ao conectar ao Supabase:', err);
-          triggerToast('Não foi possível sincronizar com o Supabase agora. Operando em modo local.', 'error');
+          console.error('Erro ao conectar ao Neon:', err);
+          triggerToast('Não foi possível sincronizar com o Neon agora. Operando em modo local.', 'error');
         }
       }
     };
 
-    initSupabase();
+    initNeon();
 
     return () => {
       cancelled = true;
