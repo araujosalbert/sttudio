@@ -309,7 +309,7 @@ export default function App() {
   const [pinError, setPinError] = useState('');
   const [showPin, setShowPin] = useState(false);
 
-  // Estado de Banco de Dados (Neon via .env + fallback localStorage)
+  // Persistência principal no SuperDB; localStorage é usado somente para fila offline.
   const [clinicNameRemote, setClinicNameRemote] = useState(CLINIC_INFO.name);
   const [remoteTemplates, setRemoteTemplates] = useState([]);
   const [accessCodes, setAccessCodes] = useState([]);
@@ -930,7 +930,7 @@ export default function App() {
           remaining = remaining.slice(1);
           persistPendingQueue(remaining);
         } catch (err) {
-          console.error('Erro ao sincronizar pendência com Neon:', err);
+          console.error('Erro ao sincronizar pendência com SuperDB:', err);
           break;
         }
       }
@@ -962,10 +962,10 @@ export default function App() {
         } catch (err) {
           const notSent = list.slice(i);
           persistPendingQueue([...pendingSyncOpsRef.current, ...notSent]);
-          console.error('Erro ao gravar no Neon:', err);
+          console.error('Erro ao gravar no SuperDB:', err);
           setTimeout(() => {
             triggerToast(
-              `Não foi possível enviar "${op.label}" ao Neon agora. Alteração guardada localmente para reenvio.`,
+              `Não foi possível enviar "${op.label}" ao SuperDB agora. Alteração guardada localmente para reenvio.`,
               'error'
             );
           }, 60);
@@ -981,11 +981,11 @@ export default function App() {
     [flushPendingSyncOps, persistPendingQueue, triggerToast]
   );
 
-  // Hidratação inicial do Neon (via API serverless em /api, usando DATABASE_URL no servidor)
+  // Hidratação inicial do workspace diretamente no SuperDB.
   useEffect(() => {
     let cancelled = false;
 
-    const initNeon = async () => {
+    const initSuperdb = async () => {
       try {
         let workspace = await loadOrInitClinicWorkspace({
           clinicName: clinicNameRemote || CLINIC_INFO.name,
@@ -1033,7 +1033,7 @@ export default function App() {
       }
     };
 
-    initNeon();
+    initSuperdb();
 
     return () => {
       cancelled = true;
