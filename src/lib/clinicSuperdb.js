@@ -626,6 +626,19 @@ export async function executeSuperdbOp(op) {
         await superdb.from('transactions').update({ status: a[1] === 'Pendente' ? 'Pendente' : 'Pago' }).eq('id', a[0]).eq('clinic_id', CLINIC_ID);
         break;
 
+      case 'createPaidCommission': {
+        const [key, pc = {}] = a;
+        await superdb.from('paid_commissions').upsert({
+          id: key,
+          clinic_id: CLINIC_ID,
+          dentist_id: pc.dentistId,
+          month_key: pc.monthKey,
+          paid_at: pc.paidAt,
+          amount: Number(pc.amount ?? 0)
+        });
+        break;
+      }
+
       case 'createFixedCost': {
         const fc = a[0] || {};
         await superdb.from('fixed_costs').upsert({
