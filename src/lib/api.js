@@ -1,52 +1,35 @@
 export const CLINIC_ID = 'sttudio';
 export const CLINIC_OWNER_EMAIL = 'sttudiosorriso@gmail.com';
 
-const SESSION_TOKEN_KEY = 'sttudio_session_token';
 let memorySessionToken = '';
 
 function getSessionToken() {
-  if (memorySessionToken) return memorySessionToken;
-  try {
-    if (typeof sessionStorage !== 'undefined') {
-      const stored = sessionStorage.getItem(SESSION_TOKEN_KEY) || '';
-      if (stored) {
-        memorySessionToken = stored;
-        return stored;
-      }
-    }
-  } catch {
-    // Ignore storage read failures
-  }
-  return '';
+  return memorySessionToken || '';
 }
 
 function setSessionToken(token) {
   memorySessionToken = token || '';
-  try {
-    if (typeof sessionStorage !== 'undefined') {
-      if (token) {
-        sessionStorage.setItem(SESSION_TOKEN_KEY, token);
-      } else {
-        sessionStorage.removeItem(SESSION_TOKEN_KEY);
-      }
-    }
-  } catch {
-    // Ignore storage write failures
-  }
 }
 
-async function apiPost(path, body = {}, options = {}) {
-  const headers = { 'Content-Type': 'application/json' };
+async function apiRequest(method, path, body = undefined, options = {}) {
+  const headers = {
+    'X-Requested-With': 'XMLHttpRequest',
+  };
+  if (body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+  }
   const token = getSessionToken();
   if (token && !options.skipAuth) {
     headers.Authorization = `Bearer ${token}`;
   }
+
   const res = await fetch(path, {
-    method: 'POST',
+    method,
     credentials: 'include',
     headers,
-    body: JSON.stringify(body)
+    body: body !== undefined ? JSON.stringify(body) : undefined,
   });
+
   if (!res.ok) {
     const data = await res.json().catch(() => null);
     const err = new Error(data?.error || `Falha na requisição para ${path} (HTTP ${res.status})`);
@@ -56,8 +39,20 @@ async function apiPost(path, body = {}, options = {}) {
   return res.json();
 }
 
+export async function checkAuthSession() {
+  try {
+    const data = await apiRequest('GET', '/api/auth/me');
+    if (data?.authenticated && data?.operator) {
+      return data.operator;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export async function loginWithAccessCode(code) {
-  const data = await apiPost('/api/auth/login', { code }, { skipAuth: true });
+  const data = await apiRequest('POST', '/api/auth/login', { code }, { skipAuth: true });
   if (data?.sessionToken) {
     setSessionToken(data.sessionToken);
   }
@@ -67,34 +62,31 @@ export async function loginWithAccessCode(code) {
 export async function logoutSession() {
   setSessionToken('');
   try {
-    await fetch('/api/auth/logout', {
-      method: 'POST',
-      credentials: 'include'
-    });
+    await apiRequest('POST', '/api/auth/logout', {});
   } catch {
     // Ignore network failures on logout
   }
 }
 
 export async function loadOrInitClinicWorkspace(defaults = {}) {
-  try {
-    return await apiPost('/api/workspace', { defaults });
-  } catch (err) {
-    console.error('Erro ao carregar workspace:', err);
-    throw err;
-  }
+  return apiRequest('POST', '/api/workspace', { defaults });
+}
+
+export async function fetchAuditLogs() {
+  const data = await apiRequest('GET', '/api/audit-logs');
+  return Array.isArray(data?.auditLogs) ? data.auditLogs : [];
 }
 
 export async function markAccessCodeUsed(userId) {
   if (!userId) return;
   try {
-    await apiPost('/api/mark-used', { userId });
+    await apiRequest('POST', '/api/mark-used', { userId });
   } catch (err) {
     console.warn('Erro ao registrar uso do código:', err);
   }
 }
 
 export async function executeDbOp(op) {
-  if (!op || !op.type) return;
-  return apiPost('/api/op', { op });
+  if (!op || !op.type) return { ok: true };
+  return apiRequest('POST', '/api/op', { op });
 }

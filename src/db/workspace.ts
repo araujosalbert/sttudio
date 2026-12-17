@@ -1,12 +1,15 @@
-import { and, eq } from 'drizzle-orm';
+import crypto from 'node:crypto';
+import { and, desc, eq } from 'drizzle-orm';
 import { db } from './index.ts';
 import {
   appointments,
+  auditLogs,
   clinics,
   clinicUsers,
   dentists,
   documentTemplates,
   fixedCosts,
+  issuedDocuments,
   paidCommissions,
   patientAttachments,
   patientBudgets,
@@ -18,6 +21,12 @@ import {
 
 export const CLINIC_ID = 'sttudio';
 export const CLINIC_OWNER_EMAIL = 'sttudiosorriso@gmail.com';
+
+export interface ClinicActor {
+  userId?: string;
+  name?: string;
+  role?: string;
+}
 
 const DEFAULT_BUILT_IN_USERS = [
   {
@@ -41,6 +50,18 @@ const DEFAULT_BUILT_IN_USERS = [
     active: true,
   },
 ];
+
+const mapClinicProfileFromDb = (row?: typeof clinics.$inferSelect | null) => ({
+  clinicName: row?.clinicName || 'Sttudio Sorriso',
+  clinicSubtitle: row?.clinicSubtitle || 'Odontologia Especializada',
+  clinicEmail: row?.clinicEmail || CLINIC_OWNER_EMAIL,
+  clinicPhone: row?.clinicPhone || '(11) 91716-7731',
+  clinicAddress: row?.clinicAddress || 'R. Dr. Zuquim, 449 - Sala 09 · Santana · São Paulo - SP',
+  clinicCityState: row?.clinicCityState || 'São Paulo - SP',
+  clinicInstagram: row?.clinicInstagram || '@sttudiosorriso',
+  principalDentistName: row?.principalDentistName || 'Dra. Paloma Sousa Barreto',
+  principalDentistCro: row?.principalDentistCro || 'CROSP 123614',
+});
 
 const mapDentistFromDb = (row: typeof dentists.$inferSelect) => ({
   id: row.id,
@@ -163,13 +184,91 @@ const mapTemplateFromDb = (row: typeof documentTemplates.$inferSelect) => ({
   bodyHtml: row.bodyHtml || '<p><br/></p>',
 });
 
+const mapIssuedDocumentFromDb = (row: typeof issuedDocuments.$inferSelect) => ({
+  id: row.id,
+  patientId: row.patientId || '',
+  patientName: row.patientName,
+  patientCpf: row.patientCpf || '',
+  category: row.category || 'Documento',
+  docTitle: row.docTitle,
+  dentistName: row.dentistName || '',
+  dentistCro: row.dentistCro || '',
+  bodyHtml: row.bodyHtml || '',
+  plainText: row.plainText || '',
+  includePatientSig: Boolean(row.includePatientSig),
+  includeDentistLine: row.includeDentistLine !== false,
+  issuedByUserId: row.issuedByUserId || '',
+  issuedByName: row.issuedByName || '',
+  issuedAt: row.issuedAt,
+});
+
+const mapAuditLogFromDb = (row: typeof auditLogs.$inferSelect) => ({
+  id: row.id,
+  userId: row.userId || '',
+  userName: row.userName || 'Sistema',
+  userRole: row.userRole || '',
+  action: row.action,
+  module: row.module,
+  targetId: row.targetId || '',
+  summary: row.summary,
+  createdAt: row.createdAt ? row.createdAt.toISOString() : new Date().toISOString(),
+});
+
+export async function recordAuditLog(entry: {
+  userId?: string;
+  userName?: string;
+  userRole?: string;
+  action: string;
+  module: string;
+  targetId?: string;
+  summary: string;
+}) {
+  try {
+    await db.insert(auditLogs).values({
+      id: `aud-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
+      clinicId: CLINIC_ID,
+      userId: String(entry.userId || ''),
+      userName: String(entry.userName || 'Sistema'),
+      userRole: String(entry.userRole || ''),
+      action: String(entry.action || 'ACTION'),
+      module: String(entry.module || 'system'),
+      targetId: String(entry.targetId || ''),
+      summary: String(entry.summary || ''),
+    });
+  } catch (error) {
+    console.error('Audit log insert failed:', error);
+  }
+}
+
+export async function listAuditLogs(limitCount = 200) {
+  try {
+    const rows = await db
+      .select()
+      .from(auditLogs)
+      .where(eq(auditLogs.clinicId, CLINIC_ID))
+      .orderBy(desc(auditLogs.createdAt))
+      .limit(limitCount);
+    return rows.map(mapAuditLogFromDb);
+  } catch (error) {
+    console.error('Failed to list audit logs:', error);
+    throw new Error('Falha ao consultar trilha de auditoria.', { cause: error });
+  }
+}
+
 async function ensureClinicBootstrap(defaults: Record<string, any> = {}) {
   await db
     .insert(clinics)
     .values({
       id: CLINIC_ID,
       clinicName: defaults.clinicName || 'Sttudio Sorriso',
-      clinicEmail: CLINIC_OWNER_EMAIL,
+      clinicSubtitle: defaults.clinicSubtitle || 'Odontologia Especializada',
+      clinicEmail: defaults.clinicEmail || CLINIC_OWNER_EMAIL,
+      clinicPhone: defaults.clinicPhone || '(11) 91716-7731',
+      clinicAddress: defaults.clinicAddress || 'R. Dr. Zuquim, 449 - Sala 09 · Santana · São Paulo - SP',
+      clinicCityState: defaults.clinicCityState || 'São Paulo - SP',
+      clinicInstagram: defaults.clinicInstagram || '@sttudiosorriso',
+      principalDentistName: defaults.principalDentistName || 'Dra. Paloma Sousa Barreto',
+      principalDentistCro: defaults.principalDentistCro || 'CROSP 123614',
       lgpdAcceptance: defaults.lgpdAcceptance || {
         accepted: false,
         acceptedAt: null,
@@ -223,6 +322,15 @@ export async function authenticateByAccessCode(rawCode: string) {
       return { ok: false as const, reason: 'NOT_FOUND' };
     }
     if (userRow.active === false) {
+      await recordAuditLog({
+        userId: userRow.id,
+        userName: userRow.name,
+        userRole: userRow.role || 'Operador',
+        action: 'LOGIN_BLOCKED',
+        module: 'auth',
+        targetId: userRow.id,
+        summary: `Tentativa de acesso bloqueada para ${userRow.name}`,
+      });
       return { ok: false as const, reason: 'BLOCKED' };
     }
 
@@ -230,6 +338,16 @@ export async function authenticateByAccessCode(rawCode: string) {
       .update(clinicUsers)
       .set({ lastUsedAt: new Date(), updatedAt: new Date() })
       .where(and(eq(clinicUsers.id, userRow.id), eq(clinicUsers.clinicId, CLINIC_ID)));
+
+    await recordAuditLog({
+      userId: userRow.id,
+      userName: userRow.name,
+      userRole: userRow.role || 'Operador',
+      action: 'LOGIN',
+      module: 'auth',
+      targetId: userRow.id,
+      summary: `Acesso autorizado por código pessoal (${userRow.name})`,
+    });
 
     return {
       ok: true as const,
@@ -291,6 +409,8 @@ export async function loadWorkspace(defaults: Record<string, any> = {}) {
       fixedCostRows,
       paidCommRows,
       templateRows,
+      issuedDocRows,
+      auditLogRows,
     ] = await Promise.all([
       db.select().from(clinics).where(eq(clinics.id, CLINIC_ID)).limit(1),
       db.select().from(dentists).where(eq(dentists.clinicId, CLINIC_ID)),
@@ -305,6 +425,17 @@ export async function loadWorkspace(defaults: Record<string, any> = {}) {
       db.select().from(fixedCosts).where(eq(fixedCosts.clinicId, CLINIC_ID)),
       db.select().from(paidCommissions).where(eq(paidCommissions.clinicId, CLINIC_ID)),
       db.select().from(documentTemplates).where(eq(documentTemplates.clinicId, CLINIC_ID)),
+      db
+        .select()
+        .from(issuedDocuments)
+        .where(eq(issuedDocuments.clinicId, CLINIC_ID))
+        .orderBy(desc(issuedDocuments.createdAt)),
+      db
+        .select()
+        .from(auditLogs)
+        .where(eq(auditLogs.clinicId, CLINIC_ID))
+        .orderBy(desc(auditLogs.createdAt))
+        .limit(200),
     ]);
 
     const clinic = clinicRows[0];
@@ -404,9 +535,12 @@ export async function loadWorkspace(defaults: Record<string, any> = {}) {
       };
     }
 
+    const clinicProfile = mapClinicProfileFromDb(clinic);
+
     return {
       clinicId: CLINIC_ID,
-      clinicName: clinic?.clinicName || defaults.clinicName || 'Sttudio Sorriso',
+      clinicName: clinicProfile.clinicName,
+      clinicProfile,
       lgpdAcceptance: clinic?.lgpdAcceptance || defaults.lgpdAcceptance,
       dentists: mappedDentists,
       users: userRows.map(mapUserFromDb),
@@ -418,6 +552,8 @@ export async function loadWorkspace(defaults: Record<string, any> = {}) {
       transactions: transactionRows.map(mapTransactionFromDb),
       paidCommissions: mappedPaidCommissions,
       documentTemplates: templateRows.map(mapTemplateFromDb),
+      issuedDocuments: issuedDocRows.map(mapIssuedDocumentFromDb),
+      auditLogs: auditLogRows.map(mapAuditLogFromDb),
     };
   } catch (error) {
     console.error('Failed to load clinic workspace:', error);
@@ -438,7 +574,113 @@ export async function markAccessCodeUsed(userId: string) {
   }
 }
 
-export async function executeOp(op: { type?: string; args?: any[] } | null | undefined) {
+function buildOpAuditInfo(type: string, a: any[]): { action: string; module: string; targetId: string; summary: string } | null {
+  switch (type) {
+    case 'saveWorkspaceClinicInfo':
+      return { action: 'UPDATE', module: 'operations', targetId: CLINIC_ID, summary: `Nome da clínica atualizado para "${String(a[0] || '')}"` };
+    case 'saveClinicProfile':
+      return { action: 'UPDATE', module: 'operations', targetId: CLINIC_ID, summary: `Dados institucionais da clínica atualizados (${String(a[0]?.clinicName || 'Sttudio Sorriso')})` };
+    case 'saveWorkspaceLgpd':
+      return { action: 'ACCEPT_LGPD', module: 'lgpd', targetId: CLINIC_ID, summary: `Termo de responsabilidade LGPD registrado (${String(a[0]?.acceptedBy || '')})` };
+    case 'createDentist':
+      return { action: 'CREATE', module: 'commissions', targetId: String(a[0]?.id || ''), summary: `Profissional cadastrado: ${String(a[0]?.name || '')}` };
+    case 'updateDentist':
+      return { action: 'UPDATE', module: 'commissions', targetId: String(a[0] || ''), summary: `Cadastro de profissional atualizado (${String(a[1]?.name || a[0] || '')})` };
+    case 'deleteDentist':
+      return { action: 'DELETE', module: 'commissions', targetId: String(a[0] || ''), summary: `Profissional removido (${String(a[0] || '')})` };
+    case 'createUser':
+    case 'saveUser':
+    case 'saveAccessCode':
+      return { action: 'SAVE', module: 'users', targetId: String(a[0]?.userId || a[0]?.id || ''), summary: `Código de acesso configurado para ${String(a[0]?.userName || a[0]?.name || '')}` };
+    case 'toggleAccessCodeActive':
+      return { action: 'UPDATE', module: 'users', targetId: String(a[0] || ''), summary: `Código de acesso ${a[1] ? 'reativado' : 'bloqueado'} (${String(a[0] || '')})` };
+    case 'deleteUser':
+      return { action: 'DELETE', module: 'users', targetId: String(a[0] || ''), summary: `Usuário / código de acesso excluído (${String(a[0] || '')})` };
+    case 'createProcedure':
+      return { action: 'CREATE', module: 'prices', targetId: String(a[0]?.id || ''), summary: `Procedimento adicionado: ${String(a[0]?.name || '')}` };
+    case 'updateProcedure':
+      return { action: 'UPDATE', module: 'prices', targetId: String(a[0] || ''), summary: `Procedimento atualizado (${String(a[1]?.name || a[0] || '')})` };
+    case 'deleteProcedure':
+      return { action: 'DELETE', module: 'prices', targetId: String(a[0] || ''), summary: `Procedimento removido (${String(a[0] || '')})` };
+    case 'createPatient':
+      return { action: 'CREATE', module: 'patients', targetId: String(a[0]?.id || ''), summary: `Paciente cadastrado: ${String(a[0]?.name || '')}` };
+    case 'updatePatient':
+      return { action: 'UPDATE', module: 'patients', targetId: String(a[0] || ''), summary: `Dados do paciente atualizados (${String(a[1]?.name || a[0] || '')})` };
+    case 'deletePatient':
+      return { action: 'DELETE', module: 'patients', targetId: String(a[0] || ''), summary: `Prontuário de paciente excluído (${String(a[0] || '')})` };
+    case 'updatePatientOdontogram':
+      return { action: 'UPDATE', module: 'patients', targetId: String(a[0] || ''), summary: `Odontograma atualizado (${String(a[0] || '')})` };
+    case 'updatePatientCustomPrices':
+      return { action: 'UPDATE', module: 'patients', targetId: String(a[0] || ''), summary: `Tabela de preços personalizada atualizada (${String(a[0] || '')})` };
+    case 'updatePatientAnamnesis':
+      return { action: 'UPDATE', module: 'patients', targetId: String(a[0] || ''), summary: `Anamnese e alertas atualizados (${String(a[0] || '')})` };
+    case 'createEvolution':
+      return { action: 'CREATE', module: 'patients', targetId: String(a[1]?.id || ''), summary: `Evolução clínica registrada: ${String(a[1]?.procedure || '')}` };
+    case 'updateEvolution':
+      return { action: 'UPDATE', module: 'patients', targetId: String(a[1] || ''), summary: `Evolução clínica editada (${String(a[2]?.procedure || a[1] || '')})` };
+    case 'deleteEvolution':
+      return { action: 'DELETE', module: 'patients', targetId: String(a[1] || ''), summary: `Evolução clínica excluída (${String(a[1] || '')})` };
+    case 'updateEvolutionSignature':
+      return { action: 'SIGN', module: 'patients', targetId: String(a[1] || ''), summary: `Evolução assinada digitalmente (${String(a[1] || '')})` };
+    case 'createBudget':
+      return { action: 'CREATE', module: 'patients', targetId: String(a[1]?.id || ''), summary: `Orçamento criado: ${String(a[1]?.title || '')}` };
+    case 'updateBudget':
+      return { action: 'UPDATE', module: 'patients', targetId: String(a[1] || ''), summary: `Orçamento editado (${String(a[2]?.title || a[1] || '')})` };
+    case 'deleteBudget':
+      return { action: 'DELETE', module: 'patients', targetId: String(a[1] || ''), summary: `Orçamento excluído (${String(a[1] || '')})` };
+    case 'updateBudgetStatus':
+      return { action: 'UPDATE', module: 'patients', targetId: String(a[1] || ''), summary: `Status do orçamento alterado para "${String(a[2] || '')}"` };
+    case 'updateBudgetSignature':
+      return { action: 'SIGN', module: 'patients', targetId: String(a[1] || ''), summary: `Orçamento autorizado digitalmente (${String(a[1] || '')})` };
+    case 'createAttachment':
+      return { action: 'CREATE', module: 'patients', targetId: String(a[1]?.id || ''), summary: `Anexo/radiografia salvo: ${String(a[1]?.name || '')}` };
+    case 'deleteAttachment':
+      return { action: 'DELETE', module: 'patients', targetId: String(a[1] || ''), summary: `Anexo removido (${String(a[1] || '')})` };
+    case 'createAppointment':
+      return { action: 'CREATE', module: 'agenda', targetId: String(a[0]?.id || ''), summary: `Agendamento criado para ${String(a[0]?.patientName || '')} em ${String(a[0]?.date || '')} às ${String(a[0]?.time || '')}` };
+    case 'updateAppointment':
+      return { action: 'UPDATE', module: 'agenda', targetId: String(a[0] || ''), summary: `Consulta atualizada (${String(a[1]?.patientName || a[0] || '')})` };
+    case 'updateAppointmentStatus':
+      return { action: 'UPDATE', module: 'agenda', targetId: String(a[0] || ''), summary: `Status da consulta alterado para "${String(a[1] || '')}"` };
+    case 'updateAppointmentTime':
+      return { action: 'UPDATE', module: 'agenda', targetId: String(a[0] || ''), summary: `Consulta reagendada para ${String(a[2] || '')} ${String(a[1] || '')}` };
+    case 'deleteAppointment':
+      return { action: 'DELETE', module: 'agenda', targetId: String(a[0] || ''), summary: `Consulta excluída da agenda (${String(a[0] || '')})` };
+    case 'createTransaction':
+      return { action: 'CREATE', module: 'finance', targetId: String(a[0]?.id || ''), summary: `Lançamento financeiro: ${String(a[0]?.description || '')}` };
+    case 'createTransactionsBatch':
+      return { action: 'CREATE', module: 'finance', targetId: '', summary: `${Array.isArray(a[0]) ? a[0].length : 0} lançamento(s) financeiro(s) gerado(s) em lote` };
+    case 'updateTransaction':
+      return { action: 'UPDATE', module: 'finance', targetId: String(a[0] || ''), summary: `Lançamento financeiro atualizado (${String(a[1]?.description || a[0] || '')})` };
+    case 'updateTransactionStatus':
+      return { action: 'UPDATE', module: 'finance', targetId: String(a[0] || ''), summary: `Status financeiro alterado para "${String(a[1] || '')}"` };
+    case 'deleteTransaction':
+      return { action: 'DELETE', module: 'finance', targetId: String(a[0] || ''), summary: `Lançamento financeiro excluído (${String(a[0] || '')})` };
+    case 'createFixedCost':
+      return { action: 'CREATE', module: 'finance', targetId: String(a[0]?.id || ''), summary: `Custo fixo cadastrado: ${String(a[0]?.name || '')}` };
+    case 'updateFixedCostAmount':
+      return { action: 'UPDATE', module: 'finance', targetId: String(a[0] || ''), summary: `Valor de custo fixo atualizado (${String(a[0] || '')})` };
+    case 'deleteFixedCost':
+      return { action: 'DELETE', module: 'finance', targetId: String(a[0] || ''), summary: `Custo fixo excluído (${String(a[0] || '')})` };
+    case 'createPaidCommission':
+      return { action: 'CREATE', module: 'commissions', targetId: String(a[0] || ''), summary: `Repasse de comissão registrado (${String(a[0] || '')})` };
+    case 'saveDocumentTemplate':
+      return { action: 'SAVE', module: 'operations', targetId: String(a[0]?.id || ''), summary: `Modelo de documento salvo: ${String(a[0]?.name || '')}` };
+    case 'deleteDocumentTemplate':
+      return { action: 'DELETE', module: 'operations', targetId: String(a[0] || ''), summary: `Modelo de documento excluído (${String(a[0] || '')})` };
+    case 'createIssuedDocument':
+      return { action: 'PRINT', module: 'operations', targetId: String(a[0]?.id || ''), summary: `Documento emitido: ${String(a[0]?.docTitle || '')} (${String(a[0]?.patientName || '')})` };
+    case 'deleteIssuedDocument':
+      return { action: 'DELETE', module: 'operations', targetId: String(a[0] || ''), summary: `Registro de documento emitido excluído (${String(a[0] || '')})` };
+    default:
+      return null;
+  }
+}
+
+export async function executeOp(
+  op: { type?: string; args?: any[] } | null | undefined,
+  actor?: ClinicActor
+) {
   if (!op || !op.type) return;
   const a = Array.isArray(op.args) ? op.args : [];
 
@@ -449,14 +691,30 @@ export async function executeOp(op: { type?: string; args?: any[] } | null | und
           .update(clinics)
           .set({ clinicName: String(a[0] || 'Sttudio Sorriso'), updatedAt: new Date() })
           .where(eq(clinics.id, CLINIC_ID));
-        return;
+        break;
+
+      case 'saveClinicProfile': {
+        const p = a[0] || {};
+        const update: Partial<typeof clinics.$inferInsert> = { updatedAt: new Date() };
+        if (p.clinicName !== undefined) update.clinicName = String(p.clinicName || 'Sttudio Sorriso');
+        if (p.clinicSubtitle !== undefined) update.clinicSubtitle = String(p.clinicSubtitle || '');
+        if (p.clinicEmail !== undefined) update.clinicEmail = String(p.clinicEmail || '');
+        if (p.clinicPhone !== undefined) update.clinicPhone = String(p.clinicPhone || '');
+        if (p.clinicAddress !== undefined) update.clinicAddress = String(p.clinicAddress || '');
+        if (p.clinicCityState !== undefined) update.clinicCityState = String(p.clinicCityState || '');
+        if (p.clinicInstagram !== undefined) update.clinicInstagram = String(p.clinicInstagram || '');
+        if (p.principalDentistName !== undefined) update.principalDentistName = String(p.principalDentistName || '');
+        if (p.principalDentistCro !== undefined) update.principalDentistCro = String(p.principalDentistCro || '');
+        await db.update(clinics).set(update).where(eq(clinics.id, CLINIC_ID));
+        break;
+      }
 
       case 'saveWorkspaceLgpd':
         await db
           .update(clinics)
           .set({ lgpdAcceptance: a[0] || {}, updatedAt: new Date() })
           .where(eq(clinics.id, CLINIC_ID));
-        return;
+        break;
 
       case 'createDentist': {
         const d = a[0] || {};
@@ -474,7 +732,7 @@ export async function executeOp(op: { type?: string; args?: any[] } | null | und
           .insert(dentists)
           .values(values)
           .onConflictDoUpdate({ target: dentists.id, set: values });
-        return;
+        break;
       }
 
       case 'updateDentist': {
@@ -491,14 +749,14 @@ export async function executeOp(op: { type?: string; args?: any[] } | null | und
           .update(dentists)
           .set(update)
           .where(and(eq(dentists.id, String(id)), eq(dentists.clinicId, CLINIC_ID)));
-        return;
+        break;
       }
 
       case 'deleteDentist':
         await db
           .delete(dentists)
           .where(and(eq(dentists.id, String(a[0])), eq(dentists.clinicId, CLINIC_ID)));
-        return;
+        break;
 
       case 'createUser':
       case 'saveUser':
@@ -520,7 +778,7 @@ export async function executeOp(op: { type?: string; args?: any[] } | null | und
           .insert(clinicUsers)
           .values(values)
           .onConflictDoUpdate({ target: clinicUsers.id, set: values });
-        return;
+        break;
       }
 
       case 'toggleAccessCodeActive':
@@ -528,13 +786,13 @@ export async function executeOp(op: { type?: string; args?: any[] } | null | und
           .update(clinicUsers)
           .set({ active: Boolean(a[1]), updatedAt: new Date() })
           .where(and(eq(clinicUsers.id, String(a[0])), eq(clinicUsers.clinicId, CLINIC_ID)));
-        return;
+        break;
 
       case 'deleteUser':
         await db
           .delete(clinicUsers)
           .where(and(eq(clinicUsers.id, String(a[0])), eq(clinicUsers.clinicId, CLINIC_ID)));
-        return;
+        break;
 
       case 'createProcedure': {
         const p = a[0] || {};
@@ -552,7 +810,7 @@ export async function executeOp(op: { type?: string; args?: any[] } | null | und
           .insert(procedures)
           .values(values)
           .onConflictDoUpdate({ target: procedures.id, set: values });
-        return;
+        break;
       }
 
       case 'updateProcedure': {
@@ -567,8 +825,14 @@ export async function executeOp(op: { type?: string; args?: any[] } | null | und
           .update(procedures)
           .set(update)
           .where(and(eq(procedures.id, String(id)), eq(procedures.clinicId, CLINIC_ID)));
-        return;
+        break;
       }
+
+      case 'deleteProcedure':
+        await db
+          .delete(procedures)
+          .where(and(eq(procedures.id, String(a[0])), eq(procedures.clinicId, CLINIC_ID)));
+        break;
 
       case 'createPatient': {
         const pat = a[0] || {};
@@ -592,22 +856,46 @@ export async function executeOp(op: { type?: string; args?: any[] } | null | und
           .insert(patients)
           .values(values)
           .onConflictDoUpdate({ target: patients.id, set: values });
-        return;
+        break;
       }
+
+      case 'updatePatient': {
+        const [id, patch = {}] = a;
+        const update: Partial<typeof patients.$inferInsert> = { updatedAt: new Date() };
+        if (patch.name !== undefined) update.name = String(patch.name);
+        if (patch.cpf !== undefined) update.cpf = String(patch.cpf);
+        if (patch.phone !== undefined) update.phone = String(patch.phone);
+        if (patch.birthDate !== undefined) update.birthDate = String(patch.birthDate);
+        if (patch.email !== undefined) update.email = String(patch.email);
+        if (patch.alerts !== undefined) update.alerts = Array.isArray(patch.alerts) ? patch.alerts : [];
+        if (patch.lastVisit !== undefined) update.lastVisit = String(patch.lastVisit);
+        if (patch.nextReturn !== undefined) update.nextReturn = String(patch.nextReturn);
+        await db
+          .update(patients)
+          .set(update)
+          .where(and(eq(patients.id, String(id)), eq(patients.clinicId, CLINIC_ID)));
+        break;
+      }
+
+      case 'deletePatient':
+        await db
+          .delete(patients)
+          .where(and(eq(patients.id, String(a[0])), eq(patients.clinicId, CLINIC_ID)));
+        break;
 
       case 'updatePatientOdontogram':
         await db
           .update(patients)
           .set({ odontogram: a[1] || {}, updatedAt: new Date() })
           .where(and(eq(patients.id, String(a[0])), eq(patients.clinicId, CLINIC_ID)));
-        return;
+        break;
 
       case 'updatePatientCustomPrices':
         await db
           .update(patients)
           .set({ customPrices: a[1] || {}, updatedAt: new Date() })
           .where(and(eq(patients.id, String(a[0])), eq(patients.clinicId, CLINIC_ID)));
-        return;
+        break;
 
       case 'updatePatientAnamnesis':
         await db
@@ -618,14 +906,14 @@ export async function executeOp(op: { type?: string; args?: any[] } | null | und
             updatedAt: new Date(),
           })
           .where(and(eq(patients.id, String(a[0])), eq(patients.clinicId, CLINIC_ID)));
-        return;
+        break;
 
       case 'updatePatientLastVisit':
         await db
           .update(patients)
           .set({ lastVisit: String(a[1] || ''), updatedAt: new Date() })
           .where(and(eq(patients.id, String(a[0])), eq(patients.clinicId, CLINIC_ID)));
-        return;
+        break;
 
       case 'createEvolution': {
         const [patientId, ev = {}] = a;
@@ -648,7 +936,45 @@ export async function executeOp(op: { type?: string; args?: any[] } | null | und
           .insert(patientEvolutions)
           .values(values)
           .onConflictDoUpdate({ target: patientEvolutions.id, set: values });
-        return;
+        break;
+      }
+
+      case 'updateEvolution': {
+        const [patientId, evolutionId, patch = {}] = a;
+        const update: Partial<typeof patientEvolutions.$inferInsert> = { updatedAt: new Date() };
+        if (patch.date !== undefined) update.date = String(patch.date);
+        if (patch.dentistId !== undefined) update.dentistId = String(patch.dentistId);
+        if (patch.dentist !== undefined) update.dentist = String(patch.dentist);
+        if (patch.procedure !== undefined) update.procedure = String(patch.procedure);
+        if (patch.chargedValue !== undefined) {
+          update.chargedValue = String(Number(patch.chargedValue ?? 0).toFixed(2));
+        }
+        if (patch.notes !== undefined) update.notes = String(patch.notes);
+        await db
+          .update(patientEvolutions)
+          .set(update)
+          .where(
+            and(
+              eq(patientEvolutions.id, String(evolutionId)),
+              eq(patientEvolutions.patientId, String(patientId)),
+              eq(patientEvolutions.clinicId, CLINIC_ID)
+            )
+          );
+        break;
+      }
+
+      case 'deleteEvolution': {
+        const [patientId, evolutionId] = a;
+        await db
+          .delete(patientEvolutions)
+          .where(
+            and(
+              eq(patientEvolutions.id, String(evolutionId)),
+              eq(patientEvolutions.patientId, String(patientId)),
+              eq(patientEvolutions.clinicId, CLINIC_ID)
+            )
+          );
+        break;
       }
 
       case 'updateEvolutionSignature': {
@@ -668,7 +994,7 @@ export async function executeOp(op: { type?: string; args?: any[] } | null | und
               eq(patientEvolutions.clinicId, CLINIC_ID)
             )
           );
-        return;
+        break;
       }
 
       case 'createBudget': {
@@ -690,7 +1016,44 @@ export async function executeOp(op: { type?: string; args?: any[] } | null | und
           .insert(patientBudgets)
           .values(values)
           .onConflictDoUpdate({ target: patientBudgets.id, set: values });
-        return;
+        break;
+      }
+
+      case 'updateBudget': {
+        const [patientId, budgetId, patch = {}] = a;
+        const update: Partial<typeof patientBudgets.$inferInsert> = { updatedAt: new Date() };
+        if (patch.title !== undefined) update.title = String(patch.title);
+        if (patch.dentistId !== undefined) update.dentistId = String(patch.dentistId);
+        if (patch.date !== undefined) update.date = String(patch.date);
+        if (patch.status !== undefined) update.status = String(patch.status);
+        if (patch.discount !== undefined) update.discount = String(Number(patch.discount ?? 0).toFixed(2));
+        if (patch.closedAmount !== undefined) update.closedAmount = String(Number(patch.closedAmount ?? 0).toFixed(2));
+        if (patch.items !== undefined) update.items = Array.isArray(patch.items) ? patch.items : [];
+        await db
+          .update(patientBudgets)
+          .set(update)
+          .where(
+            and(
+              eq(patientBudgets.id, String(budgetId)),
+              eq(patientBudgets.patientId, String(patientId)),
+              eq(patientBudgets.clinicId, CLINIC_ID)
+            )
+          );
+        break;
+      }
+
+      case 'deleteBudget': {
+        const [patientId, budgetId] = a;
+        await db
+          .delete(patientBudgets)
+          .where(
+            and(
+              eq(patientBudgets.id, String(budgetId)),
+              eq(patientBudgets.patientId, String(patientId)),
+              eq(patientBudgets.clinicId, CLINIC_ID)
+            )
+          );
+        break;
       }
 
       case 'updateBudgetStatus': {
@@ -710,7 +1073,7 @@ export async function executeOp(op: { type?: string; args?: any[] } | null | und
               eq(patientBudgets.clinicId, CLINIC_ID)
             )
           );
-        return;
+        break;
       }
 
       case 'updateBudgetSignature': {
@@ -730,7 +1093,7 @@ export async function executeOp(op: { type?: string; args?: any[] } | null | und
               eq(patientBudgets.clinicId, CLINIC_ID)
             )
           );
-        return;
+        break;
       }
 
       case 'createAttachment': {
@@ -752,7 +1115,21 @@ export async function executeOp(op: { type?: string; args?: any[] } | null | und
           .insert(patientAttachments)
           .values(values)
           .onConflictDoUpdate({ target: patientAttachments.id, set: values });
-        return;
+        break;
+      }
+
+      case 'deleteAttachment': {
+        const [patientId, attachmentId] = a;
+        await db
+          .delete(patientAttachments)
+          .where(
+            and(
+              eq(patientAttachments.id, String(attachmentId)),
+              eq(patientAttachments.patientId, String(patientId)),
+              eq(patientAttachments.clinicId, CLINIC_ID)
+            )
+          );
+        break;
       }
 
       case 'createAppointment': {
@@ -776,7 +1153,27 @@ export async function executeOp(op: { type?: string; args?: any[] } | null | und
           .insert(appointments)
           .values(values)
           .onConflictDoUpdate({ target: appointments.id, set: values });
-        return;
+        break;
+      }
+
+      case 'updateAppointment': {
+        const [id, patch = {}] = a;
+        const update: Partial<typeof appointments.$inferInsert> = { updatedAt: new Date() };
+        if (patch.date !== undefined) update.date = String(patch.date);
+        if (patch.time !== undefined) update.time = String(patch.time);
+        if (patch.duration !== undefined) update.duration = Number(patch.duration);
+        if (patch.patientId !== undefined) update.patientId = String(patch.patientId);
+        if (patch.patientName !== undefined) update.patientName = String(patch.patientName);
+        if (patch.dentistId !== undefined) update.dentistId = String(patch.dentistId);
+        if (patch.procedureId !== undefined) update.procedureId = String(patch.procedureId);
+        if (patch.procedureName !== undefined) update.procedureName = String(patch.procedureName);
+        if (patch.status !== undefined) update.status = String(patch.status);
+        if (patch.notes !== undefined) update.notes = String(patch.notes);
+        await db
+          .update(appointments)
+          .set(update)
+          .where(and(eq(appointments.id, String(id)), eq(appointments.clinicId, CLINIC_ID)));
+        break;
       }
 
       case 'updateAppointmentStatus':
@@ -784,7 +1181,7 @@ export async function executeOp(op: { type?: string; args?: any[] } | null | und
           .update(appointments)
           .set({ status: String(a[1] || 'Agendado'), updatedAt: new Date() })
           .where(and(eq(appointments.id, String(a[0])), eq(appointments.clinicId, CLINIC_ID)));
-        return;
+        break;
 
       case 'updateAppointmentTime': {
         const update: Partial<typeof appointments.$inferInsert> = {
@@ -796,8 +1193,14 @@ export async function executeOp(op: { type?: string; args?: any[] } | null | und
           .update(appointments)
           .set(update)
           .where(and(eq(appointments.id, String(a[0])), eq(appointments.clinicId, CLINIC_ID)));
-        return;
+        break;
       }
+
+      case 'deleteAppointment':
+        await db
+          .delete(appointments)
+          .where(and(eq(appointments.id, String(a[0])), eq(appointments.clinicId, CLINIC_ID)));
+        break;
 
       case 'createTransaction': {
         const tr = a[0] || {};
@@ -818,7 +1221,7 @@ export async function executeOp(op: { type?: string; args?: any[] } | null | und
           .insert(transactions)
           .values(values)
           .onConflictDoUpdate({ target: transactions.id, set: values });
-        return;
+        break;
       }
 
       case 'createTransactionsBatch': {
@@ -841,7 +1244,25 @@ export async function executeOp(op: { type?: string; args?: any[] } | null | und
             .values(values)
             .onConflictDoUpdate({ target: transactions.id, set: values });
         }
-        return;
+        break;
+      }
+
+      case 'updateTransaction': {
+        const [id, patch = {}] = a;
+        const update: Partial<typeof transactions.$inferInsert> = { updatedAt: new Date() };
+        if (patch.date !== undefined) update.date = String(patch.date);
+        if (patch.monthKey !== undefined) update.monthKey = String(patch.monthKey);
+        if (patch.description !== undefined) update.description = String(patch.description);
+        if (patch.category !== undefined) update.category = String(patch.category);
+        if (patch.type !== undefined) update.type = patch.type === 'expense' ? 'expense' : 'income';
+        if (patch.amount !== undefined) update.amount = String(Number(patch.amount ?? 0).toFixed(2));
+        if (patch.status !== undefined) update.status = patch.status === 'Pendente' ? 'Pendente' : 'Pago';
+        if (patch.method !== undefined) update.method = String(patch.method);
+        await db
+          .update(transactions)
+          .set(update)
+          .where(and(eq(transactions.id, String(id)), eq(transactions.clinicId, CLINIC_ID)));
+        break;
       }
 
       case 'updateTransactionStatus':
@@ -849,7 +1270,13 @@ export async function executeOp(op: { type?: string; args?: any[] } | null | und
           .update(transactions)
           .set({ status: a[1] === 'Pendente' ? 'Pendente' : 'Pago', updatedAt: new Date() })
           .where(and(eq(transactions.id, String(a[0])), eq(transactions.clinicId, CLINIC_ID)));
-        return;
+        break;
+
+      case 'deleteTransaction':
+        await db
+          .delete(transactions)
+          .where(and(eq(transactions.id, String(a[0])), eq(transactions.clinicId, CLINIC_ID)));
+        break;
 
       case 'createFixedCost': {
         const fc = a[0] || {};
@@ -865,7 +1292,7 @@ export async function executeOp(op: { type?: string; args?: any[] } | null | und
           .insert(fixedCosts)
           .values(values)
           .onConflictDoUpdate({ target: fixedCosts.id, set: values });
-        return;
+        break;
       }
 
       case 'updateFixedCostAmount':
@@ -873,13 +1300,13 @@ export async function executeOp(op: { type?: string; args?: any[] } | null | und
           .update(fixedCosts)
           .set({ amount: String(Number(a[1] ?? 0).toFixed(2)), updatedAt: new Date() })
           .where(and(eq(fixedCosts.id, String(a[0])), eq(fixedCosts.clinicId, CLINIC_ID)));
-        return;
+        break;
 
       case 'deleteFixedCost':
         await db
           .delete(fixedCosts)
           .where(and(eq(fixedCosts.id, String(a[0])), eq(fixedCosts.clinicId, CLINIC_ID)));
-        return;
+        break;
 
       case 'createPaidCommission': {
         const [key, pc = {}] = a;
@@ -896,7 +1323,7 @@ export async function executeOp(op: { type?: string; args?: any[] } | null | und
           .insert(paidCommissions)
           .values(values)
           .onConflictDoUpdate({ target: paidCommissions.id, set: values });
-        return;
+        break;
       }
 
       case 'saveDocumentTemplate': {
@@ -916,17 +1343,61 @@ export async function executeOp(op: { type?: string; args?: any[] } | null | und
           .insert(documentTemplates)
           .values(values)
           .onConflictDoUpdate({ target: documentTemplates.id, set: values });
-        return;
+        break;
       }
 
       case 'deleteDocumentTemplate':
         await db
           .delete(documentTemplates)
           .where(and(eq(documentTemplates.id, String(a[0])), eq(documentTemplates.clinicId, CLINIC_ID)));
-        return;
+        break;
+
+      case 'createIssuedDocument': {
+        const doc = a[0] || {};
+        const values = {
+          id: String(doc.id),
+          clinicId: CLINIC_ID,
+          patientId: String(doc.patientId || ''),
+          patientName: String(doc.patientName || ''),
+          patientCpf: String(doc.patientCpf || ''),
+          category: String(doc.category || 'Documento'),
+          docTitle: String(doc.docTitle || 'DOCUMENTO'),
+          dentistName: String(doc.dentistName || ''),
+          dentistCro: String(doc.dentistCro || ''),
+          bodyHtml: String(doc.bodyHtml || ''),
+          plainText: String(doc.plainText || ''),
+          includePatientSig: Boolean(doc.includePatientSig),
+          includeDentistLine: doc.includeDentistLine !== false,
+          issuedByUserId: String(doc.issuedByUserId || actor?.userId || ''),
+          issuedByName: String(doc.issuedByName || actor?.name || ''),
+          issuedAt: String(doc.issuedAt || new Date().toLocaleString('pt-BR')),
+          updatedAt: new Date(),
+        };
+        await db
+          .insert(issuedDocuments)
+          .values(values)
+          .onConflictDoUpdate({ target: issuedDocuments.id, set: values });
+        break;
+      }
+
+      case 'deleteIssuedDocument':
+        await db
+          .delete(issuedDocuments)
+          .where(and(eq(issuedDocuments.id, String(a[0])), eq(issuedDocuments.clinicId, CLINIC_ID)));
+        break;
 
       default:
         return;
+    }
+
+    const auditInfo = buildOpAuditInfo(op.type, a);
+    if (auditInfo) {
+      await recordAuditLog({
+        userId: actor?.userId || '',
+        userName: actor?.name || 'Operador',
+        userRole: actor?.role || '',
+        ...auditInfo,
+      });
     }
   } catch (error) {
     console.error(`Database operation failed [${op.type}]:`, error);

@@ -16,12 +16,12 @@ export interface AuthRequest extends Request {
 
 const SESSION_COOKIE_NAME = 'sttudio_session';
 const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 7; // 7 days
+const EPHEMERAL_RUNTIME_SECRET = crypto.randomBytes(32).toString('hex');
 
 function getSessionSecret(): string {
   const explicit = process.env['SESSION_SECRET'];
-  if (explicit) return explicit;
-  const seed = process.env['SQL_PASSWORD'] || process.env['SQL_ADMIN_PASSWORD'] || 'sttudio-local-dev-secret';
-  return crypto.createHmac('sha256', seed).update('sttudio-access-code-v1').digest('hex');
+  if (explicit && explicit.trim().length >= 16) return explicit.trim();
+  return EPHEMERAL_RUNTIME_SECRET;
 }
 
 export function signOperatorSession(operator: {
@@ -72,38 +72,73 @@ function parseCookies(cookieHeader: string | undefined): Record<string, string> 
   return out;
 }
 
-export function extractSessionToken(req: Request): string | null {
+export function extractSessionDetails(req: Request): { token: string | null; source: 'bearer' | 'cookie' | null } {
   const authHeader = req.headers.authorization;
   if (authHeader && authHeader.startsWith('Bearer ')) {
     const token = authHeader.slice('Bearer '.length).trim();
-    if (token) return token;
+    if (token) return { token, source: 'bearer' };
   }
   const cookies = parseCookies(req.headers.cookie);
   if (cookies[SESSION_COOKIE_NAME]) {
-    return cookies[SESSION_COOKIE_NAME];
+    return { token: cookies[SESSION_COOKIE_NAME], source: 'cookie' };
   }
-  return null;
+  return { token: null, source: null };
+}
+
+export function extractSessionToken(req: Request): string | null {
+  return extractSessionDetails(req).token;
+}
+
+function hasValidCsrfGuard(req: Request): boolean {
+  if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') {
+    return true;
+  }
+  const xrw = req.headers['x-requested-with'];
+  if (typeof xrw === 'string' && xrw.toLowerCase() === 'xmlhttprequest') {
+    return true;
+  }
+  const origin = req.headers.origin;
+  const host = req.headers['x-forwarded-host'] || req.headers.host;
+  if (typeof origin === 'string' && typeof host === 'string') {
+    try {
+      const originHost = new URL(origin).host;
+      if (originHost === host) return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
 export function setSessionCookie(req: Request, res: Response, token: string) {
   const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
-  res.cookie(SESSION_COOKIE_NAME, token, {
-    httpOnly: true,
-    sameSite: isHttps ? 'none' : 'lax',
-    secure: Boolean(isHttps),
-    maxAge: SESSION_TTL_MS,
-    path: '/',
-  });
+  const maxAgeSec = Math.floor(SESSION_TTL_MS / 1000);
+  const parts = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    `Max-Age=${maxAgeSec}`,
+    'HttpOnly',
+    isHttps ? 'SameSite=None' : 'SameSite=Lax',
+  ];
+  if (isHttps) {
+    parts.push('Secure', 'Partitioned');
+  }
+  res.append('Set-Cookie', parts.join('; '));
 }
 
 export function clearSessionCookie(req: Request, res: Response) {
   const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
-  res.clearCookie(SESSION_COOKIE_NAME, {
-    httpOnly: true,
-    sameSite: isHttps ? 'none' : 'lax',
-    secure: Boolean(isHttps),
-    path: '/',
-  });
+  const parts = [
+    `${SESSION_COOKIE_NAME}=`,
+    'Path=/',
+    'Max-Age=0',
+    'HttpOnly',
+    isHttps ? 'SameSite=None' : 'SameSite=Lax',
+  ];
+  if (isHttps) {
+    parts.push('Secure', 'Partitioned');
+  }
+  res.append('Set-Cookie', parts.join('; '));
 }
 
 export const requireAuth = async (
@@ -111,9 +146,14 @@ export const requireAuth = async (
   res: Response,
   next: NextFunction
 ): Promise<void> => {
-  const token = extractSessionToken(req);
+  const { token, source } = extractSessionDetails(req);
   if (!token) {
     res.status(401).json({ error: 'Acesso não autorizado. Informe seu código de acesso.' });
+    return;
+  }
+
+  if (source === 'cookie' && !hasValidCsrfGuard(req)) {
+    res.status(403).json({ error: 'Cabeçalho de validação ausente para requisição autenticada por cookie.' });
     return;
   }
 

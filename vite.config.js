@@ -3,8 +3,29 @@ import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { VitePWA } from 'vite-plugin-pwa'
 
+function disableHmrClientPlugin() {
+  let hmrDisabled = false;
+  return {
+    name: 'disable-hmr-client-websocket',
+    configResolved(config) {
+      hmrDisabled = config.server.hmr === false;
+    },
+    transform(code, id) {
+      if (!hmrDisabled) return null;
+      if (id.replace(/\\/g, '/').endsWith('/vite/dist/client/client.mjs')) {
+        return code
+          .replace('async connect(handlers) {', 'async connect() {\n        return;')
+          .replace('ws.send(JSON.stringify(data));', 'ws?.send(JSON.stringify(data));')
+          .replace('wsTransport.send(data);', 'return;');
+      }
+      return null;
+    },
+  };
+}
+
 export default defineConfig({
   plugins: [
+    disableHmrClientPlugin(),
     react(),
     tailwindcss(),
     VitePWA({
@@ -112,5 +133,6 @@ export default defineConfig({
     port: 3000,
     allowedHosts: true,
     hmr: false,
+    ws: false,
   },
 })

@@ -6,10 +6,11 @@ import { OfflineIndicator } from './components/OfflineIndicator.jsx';
 import { matchesPatientByNameOrCpf } from './utils/patientSearch.js';
 import {
   CLINIC_OWNER_EMAIL,
+  checkAuthSession,
+  fetchAuditLogs,
   loadOrInitClinicWorkspace,
   loginWithAccessCode,
   logoutSession,
-  markAccessCodeUsed,
   executeDbOp
 } from './lib/api';
 import { syncGoogleCalendarEvents } from './lib/googleCalendar';
@@ -56,7 +57,8 @@ import {
   LogOut,
   Key,
   EyeOff,
-  ArrowRight
+  ArrowRight,
+  RefreshCw
 } from 'lucide-react';
 import {
   SYSTEM_VERSION,
@@ -78,9 +80,6 @@ const ClinicOperations = lazy(() => import('./ClinicOperations.jsx'));
 // ============================================================================
 // DADOS INICIAIS & CONSTANTES
 // ============================================================================
-
-const STORAGE_KEY = 'odontoflow_pro_v4_data';
-const PENDING_SYNC_STORAGE_KEY = 'sttudio_pending_cloud_ops_v1';
 
 const DEFAULT_FIXED_COSTS = [
   { id: 'fc-rent', name: 'Aluguel da Clínica', category: 'Aluguel', amount: 2450.0 },
@@ -300,35 +299,51 @@ const getNextMonthKeys = (count, startMonth = '2027-01') => {
 // ============================================================================
 
 export default function App() {
-  const [authenticatedUser, setAuthenticatedUser] = useState(() => {
-    try {
-      const stored = sessionStorage.getItem('sttudio_authenticated_user');
-      if (stored) return JSON.parse(stored);
-    } catch (e) {}
-    return null;
-  });
+  const [authenticatedUser, setAuthenticatedUser] = useState(null);
+  const [authChecking, setAuthChecking] = useState(true);
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState('');
   const [showPin, setShowPin] = useState(false);
 
-  // Estado de Banco de Dados (Neon via .env + fallback localStorage)
+  // Estado integralmente conectado ao PostgreSQL (Cloud SQL)
   const [clinicNameRemote, setClinicNameRemote] = useState(CLINIC_INFO.name);
-  const [remoteTemplates, setRemoteTemplates] = useState([]);
-  const [accessCodes, setAccessCodes] = useState([]);
-  const [pendingSyncOps, setPendingSyncOps] = useState(() => {
-    try {
-      const raw = localStorage.getItem(PENDING_SYNC_STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) return parsed;
-      }
-    } catch {}
-    return [];
+  const [clinicProfile, setClinicProfile] = useState({
+    clinicName: CLINIC_INFO.name,
+    clinicSubtitle: CLINIC_INFO.subtitle,
+    clinicEmail: CLINIC_INFO.email,
+    clinicPhone: CLINIC_INFO.phone,
+    clinicAddress: CLINIC_INFO.address,
+    clinicCityState: CLINIC_INFO.cityState,
+    clinicInstagram: CLINIC_INFO.instagram,
+    principalDentistName: CLINIC_INFO.dentistName,
+    principalDentistCro: CLINIC_INFO.croShort
   });
-  const pendingSyncOpsRef = useRef(pendingSyncOps);
-  const flushingQueueRef = useRef(false);
+  const [remoteTemplates, setRemoteTemplates] = useState([]);
+  const [issuedDocuments, setIssuedDocuments] = useState([]);
+  const [auditLogs, setAuditLogs] = useState([]);
+  const [auditSearch, setAuditSearch] = useState('');
+  const [loadingAuditLogs, setLoadingAuditLogs] = useState(false);
+  const [accessCodes, setAccessCodes] = useState([]);
+  const [confirmDeleteModal, setConfirmDeleteModal] = useState(null);
 
   const [isLoggingIn, setIsLoggingIn] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    checkAuthSession()
+      .then((operator) => {
+        if (!active) return;
+        if (operator) {
+          setAuthenticatedUser(operator);
+        }
+      })
+      .finally(() => {
+        if (active) setAuthChecking(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const handlePinLogin = async (e) => {
     e.preventDefault();
@@ -340,123 +355,37 @@ export default function App() {
     }
 
     setPinError('');
-
-    const completeOperatorLogin = (operator, trackUsage = true) => {
-      setAuthenticatedUser(operator);
-      try {
-        sessionStorage.setItem('sttudio_authenticated_user', JSON.stringify(operator));
-      } catch (err) {}
-      if (trackUsage) {
-        markAccessCodeUsed(operator.id).catch(() => {});
-      }
-      triggerToast(`Acesso autorizado: ${operator.name}`, 'success');
-      setPinInput('');
-      setPinError('');
-    };
-
     setIsLoggingIn(true);
     try {
       const serverOperator = await loginWithAccessCode(clean);
       if (serverOperator) {
-        completeOperatorLogin(serverOperator, false);
+        setAuthenticatedUser(serverOperator);
+        triggerToast(`Acesso autorizado: ${serverOperator.name}`, 'success');
+        setPinInput('');
+        setPinError('');
         return;
       }
+      setPinError('Senha ou código de acesso não reconhecido.');
+      triggerToast('Senha ou código de acesso incorreto.', 'error');
     } catch (err) {
-      if (err?.status === 401 || err?.status === 403) {
-        const msg =
-          err.status === 403
-            ? 'Este código de acesso está bloqueado pelo administrador.'
-            : 'Senha ou código de acesso não reconhecido. Verifique e tente novamente.';
-        setPinError(msg);
-        triggerToast(
-          err.status === 403 ? 'Código de acesso bloqueado pelo administrador.' : 'Senha ou código de acesso incorreto.',
-          'error'
-        );
-        return;
+      if (err?.status === 403) {
+        setPinError('Este código de acesso está bloqueado pelo administrador.');
+        triggerToast('Código de acesso bloqueado pelo administrador.', 'error');
+      } else if (err?.status === 401) {
+        setPinError('Senha ou código de acesso não reconhecido. Verifique e tente novamente.');
+        triggerToast('Senha ou código de acesso incorreto.', 'error');
+      } else {
+        setPinError('Não foi possível validar o código de acesso no banco de dados.');
+        triggerToast(err?.message || 'Erro ao conectar ao servidor.', 'error');
       }
-      console.warn('Servidor indisponível, verificando acesso local:', err);
     } finally {
       setIsLoggingIn(false);
-    }
-
-    const matchedAccess = accessCodes.find((ac) => (ac.code || '').trim() === clean);
-    if (matchedAccess) {
-      if (matchedAccess.active === false) {
-        setPinError('Este código de acesso está bloqueado.');
-        triggerToast('Código de acesso bloqueado pelo administrador.', 'error');
-        return;
-      }
-      completeOperatorLogin({
-        id: matchedAccess.userId,
-        name: matchedAccess.userName || 'Operador',
-        role: matchedAccess.role || 'Operador',
-        code: clean,
-        modules:
-          Array.isArray(matchedAccess.modules) && matchedAccess.modules.length > 0
-            ? matchedAccess.modules
-            : ['dashboard', 'agenda', 'patients']
-      });
-      return;
-    }
-
-    const matchedUser = users.find((u) => u.code && u.code.trim() === clean);
-    if (matchedUser) {
-      const codeStatus = accessCodes.find((ac) => ac.userId === matchedUser.id);
-      if (codeStatus && codeStatus.active === false) {
-        setPinError('Este código de acesso está bloqueado.');
-        triggerToast('Código de acesso bloqueado pelo administrador.', 'error');
-        return;
-      }
-      completeOperatorLogin({
-        id: matchedUser.id,
-        name: matchedUser.name,
-        role: matchedUser.role,
-        code: clean,
-        modules:
-          Array.isArray(matchedUser.modules) && matchedUser.modules.length > 0
-            ? matchedUser.modules
-            : ['dashboard', 'agenda', 'patients']
-      });
-      return;
-    }
-
-    const adminRecord = users.find((u) => u.id === 'usr-admin');
-    const principalRecord = users.find((u) => u.id === 'usr-1');
-
-    if (clean === '6945' && !(adminRecord?.code && adminRecord.code.trim())) {
-      completeOperatorLogin({
-        id: 'usr-admin',
-        name: 'Administrador',
-        role: 'Administrador Geral',
-        code: '6945',
-        modules: ALL_MODULE_IDS
-      });
-    } else if (clean === '5665' && !(principalRecord?.code && principalRecord.code.trim())) {
-      const principalCodeStatus = accessCodes.find((ac) => ac.userId === 'usr-1');
-      if (principalCodeStatus && principalCodeStatus.active === false) {
-        setPinError('Este código de acesso está bloqueado.');
-        triggerToast('Código de acesso bloqueado pelo administrador.', 'error');
-        return;
-      }
-      completeOperatorLogin({
-        id: 'usr-1',
-        name: CLINIC_INFO.dentistName,
-        role: `Cirurgiã-Dentista • ${CLINIC_INFO.dentistCro} (Principal)`,
-        code: '5665',
-        modules: ALL_MODULE_IDS
-      });
-    } else {
-      setPinError('Senha ou código de acesso não reconhecido. Verifique e tente novamente.');
-      triggerToast('Senha ou código de acesso incorreto.', 'error');
     }
   };
 
   const handleLogout = () => {
     logoutSession();
     setAuthenticatedUser(null);
-    try {
-      sessionStorage.removeItem('sttudio_authenticated_user');
-    } catch (e) {}
     setPinInput('');
     setPinError('');
     triggerToast('Sessão encerrada com segurança.', 'info');
@@ -536,12 +465,11 @@ export default function App() {
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [passwordModalError, setPasswordModalError] = useState('');
   const [lgpdSubTab, setLgpdSubTab] = useState('policy');
-  const [systemLgpdAcceptance, setSystemLgpdAcceptance] = useState(() => {
-    try {
-      const saved = localStorage.getItem('sttudio_system_lgpd_v1');
-      if (saved) return JSON.parse(saved);
-    } catch (e) {}
-    return { accepted: false, acceptedAt: null, acceptedBy: null, version: SYSTEM_VERSION };
+  const [systemLgpdAcceptance, setSystemLgpdAcceptance] = useState({
+    accepted: false,
+    acceptedAt: null,
+    acceptedBy: null,
+    version: SYSTEM_VERSION
   });
 
   const handleCreateUser = (e) => {
@@ -633,9 +561,6 @@ export default function App() {
           modules: newUserForm.modules
         };
         setAuthenticatedUser(nextSessionUser);
-        try {
-          sessionStorage.setItem('sttudio_authenticated_user', JSON.stringify(nextSessionUser));
-        } catch {}
       }
       setEditingUserId(null);
       setShowNewUserModal(false);
@@ -728,9 +653,6 @@ export default function App() {
     ) {
       const nextSessionUser = { ...authenticatedUser, id: targetUser.id, code: nextCode };
       setAuthenticatedUser(nextSessionUser);
-      try {
-        sessionStorage.setItem('sttudio_authenticated_user', JSON.stringify(nextSessionUser));
-      } catch {}
     }
 
     setShowPasswordModal(false);
@@ -823,6 +745,7 @@ export default function App() {
   const [selectedDate, setSelectedDate] = useState(todayIso);
   const [selectedDentistFilter, setSelectedDentistFilter] = useState('all');
   const [showNewAptModal, setShowNewAptModal] = useState(false);
+  const [editingAptId, setEditingAptId] = useState(null);
   const [newAptForm, setNewAptForm] = useState({
     patientId: initial.patients[0]?.id || '',
     dentistId: initial.dentists[0]?.id || 'dent-1',
@@ -857,6 +780,7 @@ export default function App() {
 
   // Modais de Pacientes
   const [showNewPatientModal, setShowNewPatientModal] = useState(false);
+  const [editingPatientId, setEditingPatientId] = useState(null);
   const [newPatientForm, setNewPatientForm] = useState({
     name: '',
     cpf: '',
@@ -866,6 +790,7 @@ export default function App() {
   });
 
   const [showNewBudgetModal, setShowNewBudgetModal] = useState(false);
+  const [editingBudgetId, setEditingBudgetId] = useState(null);
   const [newBudgetTitle, setNewBudgetTitle] = useState('');
   const [newBudgetDentistId, setNewBudgetDentistId] = useState('dent-1');
   const [newBudgetItems, setNewBudgetItems] = useState([]);
@@ -876,6 +801,7 @@ export default function App() {
   });
 
   const [showNewEvolutionModal, setShowNewEvolutionModal] = useState(false);
+  const [editingEvolutionId, setEditingEvolutionId] = useState(null);
   const [newEvolutionForm, setNewEvolutionForm] = useState({
     date: todayIso,
     dentistId: 'dent-1',
@@ -908,6 +834,7 @@ export default function App() {
   const [financeSubTab, setFinanceSubTab] = useState('ledger'); // ledger | forecast
   const [financeFilter, setFinanceFilter] = useState('all');
   const [showNewTransactionModal, setShowNewTransactionModal] = useState(false);
+  const [editingTransactionId, setEditingTransactionId] = useState(null);
   const [newTransactionForm, setNewTransactionForm] = useState({
     date: todayIso,
     description: '',
@@ -930,98 +857,56 @@ export default function App() {
     setTimeout(() => setToast(null), 4000);
   }, []);
 
-  const persistPendingQueue = useCallback((nextQueue) => {
-    const safeList = Array.isArray(nextQueue) ? nextQueue : [];
-    pendingSyncOpsRef.current = safeList;
-    setPendingSyncOps(safeList);
-    try {
-      localStorage.setItem(PENDING_SYNC_STORAGE_KEY, JSON.stringify(safeList));
-    } catch (err) {
-      console.warn('Não foi possível gravar fila local de sincronização:', err);
-    }
-  }, []);
-
-  const flushPendingSyncOps = useCallback(async () => {
-    if (flushingQueueRef.current) {
-      return { flushed: 0, remaining: pendingSyncOpsRef.current.length };
-    }
-
-    let remaining = [...pendingSyncOpsRef.current];
-    if (remaining.length === 0) {
-      return { flushed: 0, remaining: 0 };
-    }
-
-    flushingQueueRef.current = true;
-    let flushedCount = 0;
-
-    try {
-      while (remaining.length > 0) {
-        const nextOp = remaining[0];
-        try {
-          await executeDbOp(nextOp);
-          flushedCount += 1;
-          remaining = remaining.slice(1);
-          persistPendingQueue(remaining);
-        } catch (err) {
-          console.error('Erro ao sincronizar pendência com o banco de dados:', err);
-          break;
-        }
-      }
-    } finally {
-      flushingQueueRef.current = false;
-    }
-
-    return { flushed: flushedCount, remaining: remaining.length };
-  }, [persistPendingQueue]);
-
   const queueCloudOps = useCallback(
     async (opsList) => {
-      const list = (Array.isArray(opsList) ? opsList : [opsList])
-        .filter((op) => op && op.type)
-        .map((op, idx) => ({
-          id: `op-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
-          type: op.type,
-          label: op.label || 'Alteração',
-          args: Array.isArray(op.args) ? op.args : [],
-          createdAt: new Date().toISOString()
-        }));
-
+      const list = (Array.isArray(opsList) ? opsList : [opsList]).filter((op) => op && op.type);
       if (list.length === 0) return true;
 
-      for (let i = 0; i < list.length; i++) {
-        const op = list[i];
+      for (const op of list) {
         try {
-          await executeDbOp(op);
+          await executeDbOp({
+            type: op.type,
+            args: Array.isArray(op.args) ? op.args : []
+          });
         } catch (err) {
-          const notSent = list.slice(i);
-          persistPendingQueue([...pendingSyncOpsRef.current, ...notSent]);
           console.error('Erro ao gravar no banco de dados:', err);
-          setTimeout(() => {
-            triggerToast(
-              `Não foi possível enviar "${op.label}" agora. Alteração guardada localmente para reenvio.`,
-              'error'
-            );
-          }, 60);
+          if (err?.status === 401) {
+            logoutSession();
+            setAuthenticatedUser(null);
+          }
+          triggerToast(
+            err?.message || `Não foi possível salvar "${op.label || 'alteração'}" no banco de dados.`,
+            'error'
+          );
           return false;
         }
       }
-
-      if (pendingSyncOpsRef.current.length > 0) {
-        flushPendingSyncOps();
-      }
       return true;
     },
-    [flushPendingSyncOps, persistPendingQueue, triggerToast]
+    [triggerToast]
   );
 
-  // Hidratação inicial do banco de dados após autenticação por código de acesso
+  const refreshAuditLogs = useCallback(async () => {
+    if (!authenticatedUser?.modules?.includes('lgpd')) return;
+    setLoadingAuditLogs(true);
+    try {
+      const logs = await fetchAuditLogs();
+      setAuditLogs(logs);
+    } catch (err) {
+      console.error('Erro ao atualizar auditoria:', err);
+    } finally {
+      setLoadingAuditLogs(false);
+    }
+  }, [authenticatedUser?.modules]);
+
+  // Hidratação integral a partir do banco de dados após autenticação por código de acesso
   useEffect(() => {
     if (!authenticatedUser?.id) return;
     let cancelled = false;
 
     const initWorkspace = async () => {
       try {
-        let workspace = await loadOrInitClinicWorkspace({
+        const workspace = await loadOrInitClinicWorkspace({
           clinicName: clinicNameRemote || CLINIC_INFO.name,
           lgpdAcceptance: systemLgpdAcceptance,
           dentists: INITIAL_DENTISTS,
@@ -1031,23 +916,8 @@ export default function App() {
         });
         if (cancelled || !workspace) return;
 
-        if (pendingSyncOpsRef.current.length > 0) {
-          const flushRes = await flushPendingSyncOps();
-          if (cancelled) return;
-          if (flushRes.flushed > 0) {
-            workspace = await loadOrInitClinicWorkspace({
-              clinicName: clinicNameRemote || CLINIC_INFO.name,
-              lgpdAcceptance: systemLgpdAcceptance,
-              dentists: INITIAL_DENTISTS,
-              users: DEFAULT_USERS_LIST,
-              procedures: DEFAULT_PROCEDURES,
-              fixedCosts: DEFAULT_FIXED_COSTS
-            });
-            if (cancelled || !workspace) return;
-          }
-        }
-
         if (workspace.clinicName) setClinicNameRemote(workspace.clinicName);
+        if (workspace.clinicProfile) setClinicProfile(workspace.clinicProfile);
         if (workspace.lgpdAcceptance) setSystemLgpdAcceptance(workspace.lgpdAcceptance);
         if (workspace.dentists?.length) setDentists(workspace.dentists);
         if (workspace.users?.length) setUsers(ensureBuiltInUsers(workspace.users));
@@ -1059,18 +929,17 @@ export default function App() {
         setTransactions(workspace.transactions || []);
         setPaidCommissions(workspace.paidCommissions || {});
         setRemoteTemplates(workspace.documentTemplates || []);
+        setIssuedDocuments(workspace.issuedDocuments || []);
+        setAuditLogs(workspace.auditLogs || []);
       } catch (err) {
         if (!cancelled) {
           if (err?.status === 401) {
             logoutSession();
             setAuthenticatedUser(null);
-            try {
-              sessionStorage.removeItem('sttudio_authenticated_user');
-            } catch {}
             return;
           }
           console.error('Erro ao sincronizar com banco de dados:', err);
-          triggerToast('Erro ao sincronizar dados. Verifique a conexão.', 'error');
+          triggerToast('Erro ao carregar dados do banco de dados. Verifique a conexão.', 'error');
         }
       }
     };
@@ -1081,6 +950,12 @@ export default function App() {
       cancelled = true;
     };
   }, [authenticatedUser?.id]);
+
+  useEffect(() => {
+    if (authenticatedUser?.id && activeTab === 'lgpd' && lgpdSubTab === 'audit') {
+      refreshAuditLogs();
+    }
+  }, [authenticatedUser?.id, activeTab, lgpdSubTab, refreshAuditLogs]);
 
   const selectedPatient = useMemo(
     () => patients.find((p) => p.id === selectedPatientId) || patients[0],
@@ -1454,13 +1329,10 @@ export default function App() {
     const payload = {
       accepted: true,
       acceptedAt: new Date().toISOString(),
-      acceptedBy: authenticatedUser?.name || CLINIC_INFO.dentistName,
+      acceptedBy: authenticatedUser?.name || clinicProfile.principalDentistName || CLINIC_INFO.dentistName,
       version: SYSTEM_VERSION
     };
     setSystemLgpdAcceptance(payload);
-    try {
-      localStorage.setItem('sttudio_system_lgpd_v1', JSON.stringify(payload));
-    } catch (e) {}
     queueCloudOps([
       {
         type: 'saveWorkspaceLgpd',
@@ -1468,7 +1340,7 @@ export default function App() {
         args: [payload]
       }
     ]);
-    triggerToast('Termo de Sigilo Local & TCLE do sistema aceito e registrado.');
+    triggerToast('Termo de Sigilo & LGPD do sistema aceito e registrado no banco de dados.');
   };
 
   const handlePrintBudgetLetterhead = (pat, bud) => {
@@ -1491,6 +1363,7 @@ export default function App() {
       )
       .join('');
 
+    const clinicTitle = clinicProfile.clinicName || CLINIC_INFO.name;
     const bodyHtml = `
       <p style="margin-top:0;"><strong>Plano de Tratamento:</strong> ${bud.title} &nbsp;·&nbsp; <strong>Status:</strong> ${bud.status}</p>
       <table class="doc-table">
@@ -1511,7 +1384,7 @@ export default function App() {
         <div style="font-size:15px;color:#722637;"><strong>Total Autorizado: ${formatBRL(finalValue)}</strong></div>
       </div>
       <p style="margin-top:16px;font-size:12px;color:#5e4b49;">
-        Declaro estar ciente dos procedimentos planejados, prazos clínicos e condições financeiras descritas neste orçamento, autorizando sua execução na clínica ${CLINIC_INFO.name}.
+        Declaro estar ciente dos procedimentos planejados, prazos clínicos e condições financeiras descritas neste orçamento, autorizando sua execução na clínica ${clinicTitle}.
       </p>
     `;
 
@@ -1521,19 +1394,21 @@ export default function App() {
       patientCpf: pat.cpf,
       dateText: formatDateBR(bud.date),
       bodyHtml,
-      dentistName: dentist?.name || CLINIC_INFO.dentistName,
-      dentistCro: dentist?.cro || CLINIC_INFO.croShort,
+      dentistName: dentist?.name || clinicProfile.principalDentistName || CLINIC_INFO.dentistName,
+      dentistCro: dentist?.cro || clinicProfile.principalDentistCro || CLINIC_INFO.croShort,
       patientSignatureUrl: bud.authorizationSignatureUrl || null,
       patientSignatureLabel: `Autorização do Paciente — ${pat.name}`,
       patientSignedAt: bud.authorizedAt ? formatDateBR(bud.authorizedAt) : null,
       includePatientSignatureSpace: true,
       includeDentistSignatureSpace: true,
-      includeDentistSignatureLine: true
+      includeDentistSignatureLine: true,
+      clinicProfile
     });
   };
 
   const handlePrintEvolutionLetterhead = (pat, ev) => {
     const dentist = dentists.find((d) => d.id === ev.dentistId || d.name === ev.dentist);
+    const clinicTitle = clinicProfile.clinicName || CLINIC_INFO.name;
     const bodyHtml = `
       <p style="margin-top:0;"><strong>Procedimento Executado:</strong> ${ev.procedure}</p>
       <p><strong>Data da Execução:</strong> ${formatDateBR(ev.date)} &nbsp;·&nbsp; <strong>Profissional:</strong> ${ev.dentist}</p>
@@ -1543,7 +1418,7 @@ export default function App() {
         <div>${ev.notes || 'Procedimento executado conforme planejamento clínico.'}</div>
       </div>
       <p style="margin-top:16px;font-size:12px;color:#5e4b49;">
-        Confirmo que o procedimento odontológico acima descrito foi devidamente executado e orientado pela equipe da ${CLINIC_INFO.name}.
+        Confirmo que o procedimento odontológico acima descrito foi devidamente executado e orientado pela equipe da ${clinicTitle}.
       </p>
     `;
 
@@ -1553,22 +1428,27 @@ export default function App() {
       patientCpf: pat.cpf,
       dateText: formatDateBR(ev.date),
       bodyHtml,
-      dentistName: ev.dentist || CLINIC_INFO.dentistName,
-      dentistCro: dentist?.cro || CLINIC_INFO.croShort,
+      dentistName: ev.dentist || clinicProfile.principalDentistName || CLINIC_INFO.dentistName,
+      dentistCro: dentist?.cro || clinicProfile.principalDentistCro || CLINIC_INFO.croShort,
       patientSignatureUrl: ev.signatureDataUrl || null,
       patientSignatureLabel: `Confirmação de Execução — ${pat.name}`,
       patientSignedAt: ev.signedAt ? formatDateBR(ev.signedAt) : null,
       includePatientSignatureSpace: true,
       includeDentistSignatureSpace: true,
-      includeDentistSignatureLine: true
+      includeDentistSignatureLine: true,
+      clinicProfile
     });
   };
 
   const handlePrintSystemLgpdLetterhead = () => {
+    const clinicTitle = clinicProfile.clinicName || CLINIC_INFO.name;
+    const clinicAddress = clinicProfile.clinicAddress || CLINIC_INFO.address;
+    const principalName = clinicProfile.principalDentistName || CLINIC_INFO.dentistName;
+    const principalCro = clinicProfile.principalDentistCro || CLINIC_INFO.dentistCro;
     const bodyHtml = `
-      <p style="margin-top:0;"><strong>Sistema:</strong> ${CLINIC_INFO.name} — ${SYSTEM_VERSION} (Branch ${SYSTEM_BRANCH})</p>
-      <p><strong>Unidade Clínica:</strong> ${CLINIC_INFO.address} &nbsp;·&nbsp; <strong>Responsável Técnica:</strong> ${CLINIC_INFO.dentistName} (${CLINIC_INFO.dentistCro})</p>
-      <p><strong>1. Política de Sigilo Local & Não-Exportação:</strong> Este sistema foi arquitetado para operar com retenção estritamente local no dispositivo autorizado da clínica (armazenamento local do navegador e sessão protegida por código pessoal), sem envio automático ou compartilhamento contínuo com servidores externos de terceiros.</p>
+      <p style="margin-top:0;"><strong>Sistema:</strong> ${clinicTitle} — ${SYSTEM_VERSION} (Branch ${SYSTEM_BRANCH})</p>
+      <p><strong>Unidade Clínica:</strong> ${clinicAddress} &nbsp;·&nbsp; <strong>Responsável Técnica:</strong> ${principalName} (${principalCro})</p>
+      <p><strong>1. Política de Sigilo & Banco Central Protegido:</strong> Este sistema opera com banco de dados institucional dedicado (PostgreSQL) como fonte única de verdade, sem retenção de prontuários em armazenamento local desprotegido do navegador e com autenticação exclusiva por código de acesso pessoal e trilha de auditoria.</p>
       <p><strong>2. Resguardo Jurídico em Caso de Exportação Manual:</strong> Caso o operador ou administrador utilize recursos de exportação manual (arquivos CSV ou impressão em PDF timbrado), o tratamento e a guarda do arquivo gerado passam a observar integralmente a Lei Federal nº 13.709/2018 (LGPD), o sigilo odontológico (CFO) e a Lei nº 13.787/2018, resguardando juridicamente o sistema e a clínica contra uso indevido por terceiros.</p>
       <p><strong>3. Registro de Aceite do Operador:</strong> ${
         systemLgpdAcceptance.accepted
@@ -1581,12 +1461,13 @@ export default function App() {
       documentTitle: 'TCLE DO SISTEMA & TERMO DE SIGILO LGPD',
       dateText: SYSTEM_BUILD_DATE,
       bodyHtml,
-      dentistName: CLINIC_INFO.dentistName,
-      dentistCro: CLINIC_INFO.croShort,
+      dentistName: principalName,
+      dentistCro: principalCro,
       includePatientSignatureSpace: true,
       patientSignatureLabel: 'Assinatura do Operador / Responsável',
       includeDentistSignatureSpace: true,
-      includeDentistSignatureLine: true
+      includeDentistSignatureLine: true,
+      clinicProfile
     });
   };
 
@@ -1864,6 +1745,31 @@ export default function App() {
       triggerToast('Informe o nome completo do paciente.', 'error');
       return;
     }
+    if (editingPatientId) {
+      const updatedFields = {
+        name: newPatientForm.name.trim(),
+        cpf: newPatientForm.cpf.trim(),
+        phone: newPatientForm.phone.trim(),
+        birthDate: newPatientForm.birthDate || '1990-01-01',
+        email: newPatientForm.email.trim()
+      };
+      setPatients((prev) =>
+        prev.map((pat) => (pat.id === editingPatientId ? { ...pat, ...updatedFields } : pat))
+      );
+      queueCloudOps([
+        {
+          type: 'updatePatient',
+          label: `Atualizar paciente ${updatedFields.name}`,
+          args: [editingPatientId, updatedFields]
+        }
+      ]);
+      setEditingPatientId(null);
+      setShowNewPatientModal(false);
+      setNewPatientForm({ name: '', cpf: '', phone: '', birthDate: '1990-01-01', email: '' });
+      triggerToast(`Cadastro de ${updatedFields.name} atualizado com sucesso!`);
+      return;
+    }
+
     const newPat = {
       id: `pat-${Date.now()}`,
       name: newPatientForm.name.trim(),
@@ -1895,6 +1801,30 @@ export default function App() {
     triggerToast(`Paciente ${newPat.name} cadastrado com sucesso!`);
   };
 
+  const handleDeletePatient = (patientId) => {
+    const target = patients.find((p) => p.id === patientId);
+    if (!target) return;
+    setConfirmDeleteModal({
+      title: 'Excluir Prontuário do Paciente',
+      message: `Tem certeza que deseja excluir permanentemente o paciente "${target.name}" e todos os seus orçamentos, evoluções e anexos do banco de dados?`,
+      onConfirm: () => {
+        const remaining = patients.filter((p) => p.id !== patientId);
+        setPatients(remaining);
+        if (selectedPatientId === patientId) {
+          setSelectedPatientId(remaining[0]?.id || null);
+        }
+        queueCloudOps([
+          {
+            type: 'deletePatient',
+            label: `Excluir paciente ${target.name}`,
+            args: [patientId]
+          }
+        ]);
+        triggerToast(`Paciente ${target.name} excluído do banco de dados.`, 'info');
+      }
+    });
+  };
+
   const handleAddBudgetItemToDraft = () => {
     const proc = procedures.find((p) => p.id === budgetItemPicker.procedureId);
     if (!proc || !selectedPatient) return;
@@ -1922,6 +1852,43 @@ export default function App() {
       return;
     }
     const gross = newBudgetItems.reduce((s, it) => s + it.qty * it.unitPrice, 0);
+
+    if (editingBudgetId) {
+      const existingBud = (selectedPatient.budgets || []).find((b) => b.id === editingBudgetId);
+      const updatedFields = {
+        title: newBudgetTitle.trim(),
+        dentistId: newBudgetDentistId,
+        items: newBudgetItems,
+        closedAmount:
+          existingBud?.status === 'Fechado' ? existingBud.closedAmount : gross
+      };
+      setPatients((prev) =>
+        prev.map((pat) =>
+          pat.id === selectedPatient.id
+            ? {
+                ...pat,
+                budgets: (pat.budgets || []).map((b) =>
+                  b.id === editingBudgetId ? { ...b, ...updatedFields } : b
+                )
+              }
+            : pat
+        )
+      );
+      queueCloudOps([
+        {
+          type: 'updateBudget',
+          label: 'Atualizar orçamento',
+          args: [selectedPatient.id, editingBudgetId, updatedFields]
+        }
+      ]);
+      setEditingBudgetId(null);
+      setShowNewBudgetModal(false);
+      setNewBudgetTitle('');
+      setNewBudgetItems([]);
+      triggerToast('Orçamento atualizado com sucesso!');
+      return;
+    }
+
     const createdBudget = {
       id: `bud-${Date.now()}`,
       title: newBudgetTitle.trim(),
@@ -1953,11 +1920,76 @@ export default function App() {
     triggerToast('Plano de tratamento / orçamento criado!');
   };
 
+  const handleDeleteBudget = (patientId, budget) => {
+    setConfirmDeleteModal({
+      title: 'Excluir Orçamento',
+      message: `Deseja excluir o orçamento "${budget.title}" do prontuário?`,
+      onConfirm: () => {
+        setPatients((prev) =>
+          prev.map((pat) =>
+            pat.id === patientId
+              ? { ...pat, budgets: (pat.budgets || []).filter((b) => b.id !== budget.id) }
+              : pat
+          )
+        );
+        queueCloudOps([
+          {
+            type: 'deleteBudget',
+            label: 'Excluir orçamento',
+            args: [patientId, budget.id]
+          }
+        ]);
+        triggerToast('Orçamento excluído do prontuário.', 'info');
+      }
+    });
+  };
+
   const handleSaveNewEvolution = (e) => {
     e.preventDefault();
     if (!selectedPatient) return;
     const proc = procedures.find((p) => p.id === newEvolutionForm.procedureId);
     const dent = dentists.find((d) => d.id === newEvolutionForm.dentistId);
+
+    if (editingEvolutionId) {
+      const updatedFields = {
+        date: newEvolutionForm.date || todayIso,
+        dentistId: dent?.id || newEvolutionForm.dentistId || 'dent-1',
+        dentist: dent?.name || 'Profissional',
+        procedure: proc?.name || 'Atendimento Clínico',
+        chargedValue: Math.max(0, Number(newEvolutionForm.chargedValue) || 0),
+        notes: newEvolutionForm.notes.trim() || 'Procedimento realizado conforme planejamento clínico.'
+      };
+      setPatients((prev) =>
+        prev.map((pat) =>
+          pat.id === selectedPatient.id
+            ? {
+                ...pat,
+                evolutions: (pat.evolutions || []).map((ev) =>
+                  ev.id === editingEvolutionId ? { ...ev, ...updatedFields } : ev
+                )
+              }
+            : pat
+        )
+      );
+      queueCloudOps([
+        {
+          type: 'updateEvolution',
+          label: 'Atualizar evolução clínica',
+          args: [selectedPatient.id, editingEvolutionId, updatedFields]
+        }
+      ]);
+      setEditingEvolutionId(null);
+      setShowNewEvolutionModal(false);
+      setNewEvolutionForm({
+        date: todayIso,
+        dentistId: 'dent-1',
+        procedureId: 'proc-3',
+        chargedValue: 260,
+        notes: ''
+      });
+      triggerToast('Evolução clínica atualizada com sucesso!');
+      return;
+    }
 
     const createdEvo = {
       id: `ev-${Date.now()}`,
@@ -2001,6 +2033,30 @@ export default function App() {
       notes: ''
     });
     triggerToast('Evolução clínica registrada no prontuário!');
+  };
+
+  const handleDeleteEvolution = (patientId, ev) => {
+    setConfirmDeleteModal({
+      title: 'Excluir Evolução Clínica',
+      message: `Deseja excluir o registro de "${ev.procedure}" (${formatDateBR(ev.date)})?`,
+      onConfirm: () => {
+        setPatients((prev) =>
+          prev.map((pat) =>
+            pat.id === patientId
+              ? { ...pat, evolutions: (pat.evolutions || []).filter((item) => item.id !== ev.id) }
+              : pat
+          )
+        );
+        queueCloudOps([
+          {
+            type: 'deleteEvolution',
+            label: 'Excluir evolução clínica',
+            args: [patientId, ev.id]
+          }
+        ]);
+        triggerToast('Evolução clínica removida.', 'info');
+      }
+    });
   };
 
   const handleFileUpload = (e) => {
@@ -2070,6 +2126,30 @@ export default function App() {
     reader.readAsDataURL(file);
   };
 
+  const handleDeleteAttachment = (patientId, att) => {
+    setConfirmDeleteModal({
+      title: 'Excluir Anexo / Exame',
+      message: `Deseja remover o anexo "${att.name}" do prontuário?`,
+      onConfirm: () => {
+        setPatients((prev) =>
+          prev.map((pat) =>
+            pat.id === patientId
+              ? { ...pat, attachments: (pat.attachments || []).filter((item) => item.id !== att.id) }
+              : pat
+          )
+        );
+        queueCloudOps([
+          {
+            type: 'deleteAttachment',
+            label: `Excluir anexo ${att.name}`,
+            args: [patientId, att.id]
+          }
+        ]);
+        triggerToast('Anexo excluído com sucesso.', 'info');
+      }
+    });
+  };
+
   const handleAdvanceAppointmentStatus = (aptId) => {
     const target = appointments.find((a) => a.id === aptId);
     if (!target) return;
@@ -2109,6 +2189,34 @@ export default function App() {
     const proc = procedures.find((p) => p.id === newAptForm.procedureId);
     if (!pat || !proc) return;
 
+    if (editingAptId) {
+      const updatedFields = {
+        date: newAptForm.date,
+        time: newAptForm.time,
+        duration: proc.duration || 45,
+        patientId: pat.id,
+        patientName: pat.name,
+        dentistId: newAptForm.dentistId,
+        procedureId: proc.id,
+        procedureName: proc.name,
+        notes: newAptForm.notes
+      };
+      setAppointments((prev) =>
+        prev.map((apt) => (apt.id === editingAptId ? { ...apt, ...updatedFields } : apt))
+      );
+      queueCloudOps([
+        {
+          type: 'updateAppointment',
+          label: `Atualizar agendamento de ${pat.name}`,
+          args: [editingAptId, updatedFields]
+        }
+      ]);
+      setEditingAptId(null);
+      setShowNewAptModal(false);
+      triggerToast(`Agendamento de ${pat.name} atualizado com sucesso!`);
+      return;
+    }
+
     const created = {
       id: `apt-${Date.now()}`,
       date: newAptForm.date,
@@ -2133,6 +2241,24 @@ export default function App() {
     ]);
     setShowNewAptModal(false);
     triggerToast(`Agendamento criado para ${pat.name} às ${created.time}!`);
+  };
+
+  const handleDeleteAppointment = (apt) => {
+    setConfirmDeleteModal({
+      title: 'Excluir Agendamento',
+      message: `Deseja cancelar e excluir o agendamento de "${apt.patientName}" em ${formatDateBR(apt.date)} às ${apt.time}?`,
+      onConfirm: () => {
+        setAppointments((prev) => prev.filter((a) => a.id !== apt.id));
+        queueCloudOps([
+          {
+            type: 'deleteAppointment',
+            label: `Excluir agendamento de ${apt.patientName}`,
+            args: [apt.id]
+          }
+        ]);
+        triggerToast('Agendamento removido da agenda.', 'info');
+      }
+    });
   };
 
   const handleSyncGoogleCalendar = async () => {
@@ -2190,6 +2316,42 @@ export default function App() {
       return;
     }
 
+    if (editingTransactionId) {
+      const updatedFields = {
+        date: newTransactionForm.date,
+        monthKey: newTransactionForm.date.slice(0, 7),
+        description: newTransactionForm.description.trim(),
+        category: newTransactionForm.category,
+        type: newTransactionForm.type,
+        amount: amt,
+        status: newTransactionForm.status,
+        method: newTransactionForm.method
+      };
+      setTransactions((prev) =>
+        prev.map((tr) => (tr.id === editingTransactionId ? { ...tr, ...updatedFields } : tr))
+      );
+      queueCloudOps([
+        {
+          type: 'updateTransaction',
+          label: 'Atualizar lançamento financeiro',
+          args: [editingTransactionId, updatedFields]
+        }
+      ]);
+      setEditingTransactionId(null);
+      setShowNewTransactionModal(false);
+      setNewTransactionForm({
+        date: todayIso,
+        description: '',
+        category: 'Atendimento Particular',
+        type: 'income',
+        amount: '',
+        status: 'Pago',
+        method: 'PIX'
+      });
+      triggerToast('Lançamento financeiro atualizado!');
+      return;
+    }
+
     const created = {
       id: `tr-${Date.now()}`,
       date: newTransactionForm.date,
@@ -2221,6 +2383,24 @@ export default function App() {
       method: 'PIX'
     });
     triggerToast('Lançamento financeiro registrado!');
+  };
+
+  const handleDeleteTransaction = (tr) => {
+    setConfirmDeleteModal({
+      title: 'Excluir Lançamento Financeiro',
+      message: `Deseja excluir permanentemente o lançamento "${tr.description}" (${formatBRL(tr.amount)})?`,
+      onConfirm: () => {
+        setTransactions((prev) => prev.filter((item) => item.id !== tr.id));
+        queueCloudOps([
+          {
+            type: 'deleteTransaction',
+            label: 'Excluir lançamento financeiro',
+            args: [tr.id]
+          }
+        ]);
+        triggerToast('Lançamento financeiro removido.', 'info');
+      }
+    });
   };
 
   const handleSaveProcedureModal = (e) => {
@@ -2268,6 +2448,24 @@ export default function App() {
       triggerToast('Procedimento atualizado!');
     }
     setEditingProcedureModal(null);
+  };
+
+  const handleDeleteProcedure = (proc) => {
+    setConfirmDeleteModal({
+      title: 'Excluir Procedimento',
+      message: `Deseja excluir o procedimento "${proc.code} - ${proc.name}" da tabela de preços?`,
+      onConfirm: () => {
+        setProcedures((prev) => prev.filter((p) => p.id !== proc.id));
+        queueCloudOps([
+          {
+            type: 'deleteProcedure',
+            label: `Excluir procedimento ${proc.name}`,
+            args: [proc.id]
+          }
+        ]);
+        triggerToast('Procedimento removido da tabela.', 'info');
+      }
+    });
   };
 
   // ============================================================================
@@ -2439,6 +2637,17 @@ export default function App() {
       ? allNavItems.filter((item) => authenticatedUser.modules.includes(item.id))
       : allNavItems;
 
+  if (authChecking) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-sttudio-rose-gradient p-6">
+        <div className="bg-white rounded-2xl border border-[var(--border-hairline)] shadow-md px-8 py-6 flex items-center gap-3 text-sm font-semibold text-[var(--ink-primary)]">
+          <RefreshCw className="w-4 h-4 text-[#722637] animate-spin" />
+          <span>Verificando sessão segura no banco de dados...</span>
+        </div>
+      </div>
+    );
+  }
+
   if (!authenticatedUser) {
     return (
       <div className="min-h-screen flex flex-col lg:flex-row font-sans text-[var(--ink-primary)] bg-sttudio-rose-gradient">
@@ -2598,10 +2807,11 @@ export default function App() {
 
               <button
                 type="submit"
-                className="w-full mt-2 py-3.5 px-4 min-h-[46px] rounded-xl bg-[#261c1a] hover:bg-[#722637] text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-xs active:scale-[0.99]"
+                disabled={isLoggingIn}
+                className="w-full mt-2 py-3.5 px-4 min-h-[46px] rounded-xl bg-[#261c1a] hover:bg-[#722637] disabled:opacity-60 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-xs active:scale-[0.99]"
               >
                 <Key className="w-4 h-4 text-[#e6cdd0] -rotate-45" />
-                <span>Entrar no sistema</span>
+                <span>{isLoggingIn ? 'Validando código...' : 'Entrar no sistema'}</span>
                 <ArrowRight className="w-4 h-4 text-[#e6cdd0]" />
               </button>
             </form>
@@ -2866,6 +3076,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => {
+                setEditingAptId(null);
                 setActiveTab('agenda');
                 setShowNewAptModal(true);
               }}
@@ -2893,31 +3104,75 @@ export default function App() {
                 preselectedPatientId={preselectedDocPatientId}
                 remoteTemplates={remoteTemplates}
                 remoteClinicName={clinicNameRemote}
-                onSaveRemoteTemplate={(tpl) =>
+                remoteClinicProfile={clinicProfile}
+                issuedDocuments={issuedDocuments}
+                onSaveRemoteTemplate={(tpl) => {
+                  setRemoteTemplates((prev) => {
+                    const exists = prev.some((t) => t.id === tpl.id);
+                    return exists ? prev.map((t) => (t.id === tpl.id ? tpl : t)) : [...prev, tpl];
+                  });
                   queueCloudOps([
                     {
                       type: 'saveDocumentTemplate',
                       label: 'Salvar modelo de documento',
                       args: [tpl]
                     }
-                  ])
-                }
-                onDeleteRemoteTemplate={(tplId) =>
+                  ]);
+                }}
+                onDeleteRemoteTemplate={(tplId) => {
+                  setRemoteTemplates((prev) => prev.filter((t) => t.id !== tplId));
                   queueCloudOps([
                     {
                       type: 'deleteDocumentTemplate',
                       label: 'Excluir modelo de documento',
                       args: [tplId]
                     }
-                  ])
-                }
+                  ]);
+                }}
                 onSaveRemoteClinicName={(nextName) => {
                   setClinicNameRemote(nextName);
+                  setClinicProfile((prev) => ({ ...prev, clinicName: nextName }));
                   queueCloudOps([
                     {
                       type: 'saveWorkspaceClinicInfo',
                       label: 'Atualizar nome da clínica',
                       args: [nextName]
+                    }
+                  ]);
+                }}
+                onSaveRemoteClinicProfile={(nextProfile) => {
+                  setClinicProfile(nextProfile);
+                  if (nextProfile?.clinicName) setClinicNameRemote(nextProfile.clinicName);
+                  queueCloudOps([
+                    {
+                      type: 'saveClinicProfile',
+                      label: 'Salvar dados institucionais da clínica',
+                      args: [nextProfile]
+                    }
+                  ]);
+                }}
+                onSaveIssuedDocument={(doc) => {
+                  const enrichedDoc = {
+                    ...doc,
+                    issuedByUserId: authenticatedUser?.id || '',
+                    issuedByName: authenticatedUser?.name || doc.dentistName || ''
+                  };
+                  setIssuedDocuments((prev) => [enrichedDoc, ...prev]);
+                  queueCloudOps([
+                    {
+                      type: 'createIssuedDocument',
+                      label: 'Registrar documento emitido',
+                      args: [enrichedDoc]
+                    }
+                  ]);
+                }}
+                onDeleteIssuedDocument={(docId) => {
+                  setIssuedDocuments((prev) => prev.filter((d) => d.id !== docId));
+                  queueCloudOps([
+                    {
+                      type: 'deleteIssuedDocument',
+                      label: 'Excluir registro de documento emitido',
+                      args: [docId]
                     }
                   ]);
                 }}
@@ -2940,6 +3195,8 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => {
+                      setEditingPatientId(null);
+                      setNewPatientForm({ name: '', cpf: '', phone: '', birthDate: '1990-01-01', email: '' });
                       setActiveTab('patients');
                       setShowNewPatientModal(true);
                     }}
@@ -3269,7 +3526,18 @@ export default function App() {
 
                   <button
                     type="button"
-                    onClick={() => setShowNewAptModal(true)}
+                    onClick={() => {
+                      setEditingAptId(null);
+                      setNewAptForm({
+                        patientId: patients[0]?.id || '',
+                        dentistId: dentists[0]?.id || 'dent-1',
+                        procedureId: procedures[0]?.id || 'proc-1',
+                        date: selectedDate || todayIso,
+                        time: '11:00',
+                        notes: ''
+                      });
+                      setShowNewAptModal(true);
+                    }}
                     className="inline-flex items-center gap-2 px-4 py-2 min-h-[42px] rounded-xl bg-[#722637] hover:bg-[#5a1d2b] text-white text-sm font-semibold shadow-xs cursor-pointer"
                   >
                     <Plus className="w-4 h-4" />
@@ -3471,6 +3739,33 @@ export default function App() {
                                       >
                                         <MessageSquare className="w-3.5 h-3.5" />
                                       </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setEditingAptId(apt.id);
+                                          setNewAptForm({
+                                            patientId: apt.patientId || patients[0]?.id || '',
+                                            dentistId: apt.dentistId || dentists[0]?.id || 'dent-1',
+                                            procedureId: apt.procedureId || procedures[0]?.id || 'proc-1',
+                                            date: apt.date || selectedDate,
+                                            time: apt.time || '11:00',
+                                            notes: apt.notes || ''
+                                          });
+                                          setShowNewAptModal(true);
+                                        }}
+                                        className="p-2 rounded-lg bg-[var(--bg-subtle)] text-[var(--ink-secondary)] hover:text-[#722637] hover:bg-[#f8eff0] border border-[var(--border-control)] cursor-pointer"
+                                        title="Editar agendamento"
+                                      >
+                                        <Edit3 className="w-3.5 h-3.5" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleDeleteAppointment(apt)}
+                                        className="p-2 rounded-lg bg-rose-50 text-rose-600 hover:bg-rose-100 border border-rose-200/70 cursor-pointer"
+                                        title="Excluir agendamento"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                      </button>
                                     </div>
                                   </div>
                                 );
@@ -3514,7 +3809,11 @@ export default function App() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => setShowNewPatientModal(true)}
+                        onClick={() => {
+                          setEditingPatientId(null);
+                          setNewPatientForm({ name: '', cpf: '', phone: '', birthDate: '1990-01-01', email: '' });
+                          setShowNewPatientModal(true);
+                        }}
                         className="inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[36px] rounded-lg bg-[#722637] hover:bg-[#5a1d2b] text-white text-xs font-semibold shadow-2xs transition-colors cursor-pointer"
                       >
                         <UserPlus className="w-3.5 h-3.5 text-[#f4e4e7]" />
@@ -3615,6 +3914,34 @@ export default function App() {
                         <button
                           type="button"
                           onClick={() => {
+                            setEditingPatientId(selectedPatient.id);
+                            setNewPatientForm({
+                              name: selectedPatient.name || '',
+                              cpf: selectedPatient.cpf || '',
+                              phone: selectedPatient.phone || '',
+                              birthDate: selectedPatient.birthDate || '1990-01-01',
+                              email: selectedPatient.email || ''
+                            });
+                            setShowNewPatientModal(true);
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] rounded-xl border border-[var(--border-control)] bg-white hover:bg-[var(--bg-subtle)] text-[var(--ink-primary)] text-xs font-semibold transition-colors cursor-pointer"
+                          title="Editar cadastro do paciente"
+                        >
+                          <Edit3 className="w-3.5 h-3.5 text-[#722637]" />
+                          Editar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeletePatient(selectedPatient.id)}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold transition-colors cursor-pointer"
+                          title="Excluir prontuário do paciente"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          Excluir
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
                             setPreselectedDocPatientId(selectedPatient.id);
                             setActiveTab('operations');
                           }}
@@ -3626,6 +3953,7 @@ export default function App() {
                         <button
                           type="button"
                           onClick={() => {
+                            setEditingAptId(null);
                             setNewAptForm((prev) => ({ ...prev, patientId: selectedPatient.id }));
                             setActiveTab('agenda');
                             setShowNewAptModal(true);
@@ -3788,7 +4116,13 @@ export default function App() {
                         </div>
                         <button
                           type="button"
-                          onClick={() => setShowNewBudgetModal(true)}
+                          onClick={() => {
+                            setEditingBudgetId(null);
+                            setNewBudgetTitle('');
+                            setNewBudgetDentistId(dentists[0]?.id || 'dent-1');
+                            setNewBudgetItems([]);
+                            setShowNewBudgetModal(true);
+                          }}
                           className="inline-flex items-center gap-2 px-4 py-2 min-h-[40px] rounded-xl bg-[#722637] hover:bg-[#5a1d2b] text-white text-xs font-semibold self-start sm:self-auto cursor-pointer"
                         >
                           <Plus className="w-4 h-4" />
@@ -3898,6 +4232,30 @@ export default function App() {
                                       Recusar
                                     </button>
                                   )}
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingBudgetId(bud.id);
+                                      setNewBudgetTitle(bud.title || '');
+                                      setNewBudgetDentistId(bud.dentistId || dentists[0]?.id || 'dent-1');
+                                      setNewBudgetItems(Array.isArray(bud.items) ? bud.items : []);
+                                      setShowNewBudgetModal(true);
+                                    }}
+                                    className="inline-flex items-center gap-1 px-2.5 py-2 min-h-[38px] rounded-xl border border-[var(--border-control)] bg-white hover:bg-[var(--bg-subtle)] text-[var(--ink-secondary)] hover:text-[#722637] text-xs font-semibold cursor-pointer"
+                                    title="Editar orçamento"
+                                  >
+                                    <Edit3 className="w-3.5 h-3.5" />
+                                    Editar
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteBudget(selectedPatient.id, bud)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-2 min-h-[38px] rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold cursor-pointer"
+                                    title="Excluir orçamento"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                    Excluir
+                                  </button>
                                 </div>
                               </div>
 
@@ -4175,11 +4533,17 @@ export default function App() {
                               </p>
                               <button
                                 type="button"
-                                onClick={() =>
-                                  signatureMode === 'procedure'
-                                    ? setShowNewEvolutionModal(true)
-                                    : setShowNewBudgetModal(true)
-                                }
+                                onClick={() => {
+                                  if (signatureMode === 'procedure') {
+                                    setEditingEvolutionId(null);
+                                    setShowNewEvolutionModal(true);
+                                  } else {
+                                    setEditingBudgetId(null);
+                                    setNewBudgetTitle('');
+                                    setNewBudgetItems([]);
+                                    setShowNewBudgetModal(true);
+                                  }
+                                }}
                                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#722637] text-white text-xs font-semibold cursor-pointer"
                               >
                                 <Plus className="w-4 h-4" />
@@ -4526,14 +4890,24 @@ export default function App() {
                                     {att.notes}
                                   </p>
                                 </div>
-                                <button
-                                  type="button"
-                                  onClick={() => setViewerAttachment(att)}
-                                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 min-h-[38px] rounded-xl bg-[var(--bg-muted)] hover:bg-[#f8eff0] text-[var(--ink-primary)] hover:text-[#722637] text-xs font-semibold transition-colors cursor-pointer"
-                                >
-                                  <Eye className="w-3.5 h-3.5" />
-                                  Visualizar Exame
-                                </button>
+                                <div className="flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => setViewerAttachment(att)}
+                                    className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 min-h-[38px] rounded-xl bg-[var(--bg-muted)] hover:bg-[#f8eff0] text-[var(--ink-primary)] hover:text-[#722637] text-xs font-semibold transition-colors cursor-pointer"
+                                  >
+                                    <Eye className="w-3.5 h-3.5" />
+                                    Visualizar Exame
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteAttachment(selectedPatient.id, att)}
+                                    className="px-3 py-2 min-h-[38px] rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold transition-colors cursor-pointer"
+                                    title="Excluir anexo"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
                               </div>
                             </div>
                           ))}
@@ -4554,7 +4928,17 @@ export default function App() {
                         </div>
                         <button
                           type="button"
-                          onClick={() => setShowNewEvolutionModal(true)}
+                          onClick={() => {
+                            setEditingEvolutionId(null);
+                            setNewEvolutionForm({
+                              date: todayIso,
+                              dentistId: dentists[0]?.id || 'dent-1',
+                              procedureId: procedures[0]?.id || 'proc-3',
+                              chargedValue: procedures[0]?.price || 260,
+                              notes: ''
+                            });
+                            setShowNewEvolutionModal(true);
+                          }}
                           className="inline-flex items-center gap-2 px-4 py-2 min-h-[40px] rounded-xl bg-[#722637] hover:bg-[#5a1d2b] text-white text-xs font-semibold self-start sm:self-auto cursor-pointer"
                         >
                           <Plus className="w-4 h-4" />
@@ -4616,6 +5000,36 @@ export default function App() {
                                 >
                                   <PenTool className="w-3.5 h-3.5" />
                                   {ev.signatureDataUrl ? 'Ver Assinatura' : 'Coletar Assinatura'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const matchedProc = procedures.find((p) => p.name === ev.procedure) || procedures[0];
+                                    const matchedDent = dentists.find((d) => d.id === ev.dentistId || d.name === ev.dentist) || dentists[0];
+                                    setEditingEvolutionId(ev.id);
+                                    setNewEvolutionForm({
+                                      date: ev.date || todayIso,
+                                      dentistId: matchedDent?.id || 'dent-1',
+                                      procedureId: matchedProc?.id || 'proc-3',
+                                      chargedValue: ev.chargedValue ?? matchedProc?.price ?? 0,
+                                      notes: ev.notes || ''
+                                    });
+                                    setShowNewEvolutionModal(true);
+                                  }}
+                                  className="inline-flex items-center gap-1 px-3 py-1.5 min-h-[34px] rounded-xl border border-[var(--border-control)] bg-white hover:bg-[var(--bg-subtle)] text-[var(--ink-secondary)] hover:text-[#722637] text-xs font-semibold cursor-pointer"
+                                  title="Editar evolução clínica"
+                                >
+                                  <Edit3 className="w-3.5 h-3.5" />
+                                  Editar
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteEvolution(selectedPatient.id, ev)}
+                                  className="inline-flex items-center gap-1 px-3 py-1.5 min-h-[34px] rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold cursor-pointer"
+                                  title="Excluir evolução clínica"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                  Excluir
                                 </button>
                               </div>
                             </div>
@@ -4763,16 +5177,24 @@ export default function App() {
                                 </button>
                               )}
                             </td>
-                            <td className="py-3.5 px-4 text-center">
+                            <td className="py-3.5 px-4 text-center whitespace-nowrap">
                               <button
                                 type="button"
                                 onClick={() =>
                                   setEditingProcedureModal({ ...proc, isNew: false })
                                 }
-                                className="p-2 rounded-lg text-[var(--ink-muted)] hover:text-[#722637] hover:bg-[#f8eff0] transition-colors cursor-pointer"
+                                className="p-2 rounded-lg text-[var(--ink-muted)] hover:text-[#722637] hover:bg-[#f8eff0] transition-colors cursor-pointer mr-1"
                                 title="Editar procedimento"
                               >
                                 <Edit3 className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteProcedure(proc)}
+                                className="p-2 rounded-lg text-[var(--ink-muted)] hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
+                                title="Excluir procedimento"
+                              >
+                                <Trash2 className="w-4 h-4" />
                               </button>
                             </td>
                           </tr>
@@ -4906,7 +5328,19 @@ export default function App() {
 
                       <button
                         type="button"
-                        onClick={() => setShowNewTransactionModal(true)}
+                        onClick={() => {
+                          setEditingTransactionId(null);
+                          setNewTransactionForm({
+                            date: todayIso,
+                            description: '',
+                            category: 'Atendimento Particular',
+                            type: 'income',
+                            amount: '',
+                            status: 'Pago',
+                            method: 'PIX'
+                          });
+                          setShowNewTransactionModal(true);
+                        }}
                         className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[38px] rounded-xl bg-[#722637] hover:bg-[#5a1d2b] text-white text-xs font-bold shadow-xs transition-colors cursor-pointer"
                       >
                         <Plus className="w-4 h-4" />
@@ -4918,7 +5352,7 @@ export default function App() {
                   {/* TABELA DE TRANSAÇÕES */}
                   <div className="bg-white rounded-xl border border-[var(--border-hairline)] shadow-2xs overflow-hidden">
                     <div className="overflow-x-auto">
-                      <table className="w-full min-w-[640px] text-left text-sm">
+                      <table className="w-full min-w-[680px] text-left text-sm">
                         <thead className="bg-[var(--bg-subtle)] border-b border-[var(--border-hairline)] text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
                           <tr>
                             <th className="py-3.5 px-4">Data</th>
@@ -4927,6 +5361,7 @@ export default function App() {
                             <th className="py-3.5 px-4">Forma</th>
                             <th className="py-3.5 px-4 text-center">Status</th>
                             <th className="py-3.5 px-4 text-right">Valor</th>
+                            <th className="py-3.5 px-4 text-center">Ações</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-[var(--border-row)]">
@@ -4978,6 +5413,36 @@ export default function App() {
                                 }`}
                               >
                                 {tr.type === 'income' ? '+' : '-'} {formatBRL(tr.amount)}
+                              </td>
+                              <td className="py-3.5 px-4 text-center whitespace-nowrap">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingTransactionId(tr.id);
+                                    setNewTransactionForm({
+                                      date: tr.date || todayIso,
+                                      description: tr.description || '',
+                                      category: tr.category || 'Atendimento Particular',
+                                      type: tr.type || 'income',
+                                      amount: String(tr.amount ?? ''),
+                                      status: tr.status || 'Pago',
+                                      method: tr.method || 'PIX'
+                                    });
+                                    setShowNewTransactionModal(true);
+                                  }}
+                                  className="p-1.5 rounded-lg text-[var(--ink-muted)] hover:text-[#722637] hover:bg-[#f8eff0] transition-colors cursor-pointer mr-1"
+                                  title="Editar lançamento"
+                                >
+                                  <Edit3 className="w-4 h-4" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteTransaction(tr)}
+                                  className="p-1.5 rounded-lg text-[var(--ink-muted)] hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
+                                  title="Excluir lançamento"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
                               </td>
                             </tr>
                           ))}
@@ -5257,17 +5722,21 @@ export default function App() {
                                 triggerToast('A clínica deve manter ao menos um profissional cadastrado.', 'error');
                                 return;
                               }
-                              if (confirm(`Deseja excluir o profissional ${item.dentist.name}?`)) {
-                                setDentists((prev) => prev.filter((d) => d.id !== item.dentist.id));
-                                queueCloudOps([
-                                  {
-                                    type: 'deleteDentist',
-                                    label: 'Excluir profissional',
-                                    args: [item.dentist.id]
-                                  }
-                                ]);
-                                triggerToast('Profissional removido com sucesso.', 'info');
-                              }
+                              setConfirmDeleteModal({
+                                title: 'Excluir Profissional',
+                                message: `Deseja excluir o profissional "${item.dentist.name}"?`,
+                                onConfirm: () => {
+                                  setDentists((prev) => prev.filter((d) => d.id !== item.dentist.id));
+                                  queueCloudOps([
+                                    {
+                                      type: 'deleteDentist',
+                                      label: 'Excluir profissional',
+                                      args: [item.dentist.id]
+                                    }
+                                  ]);
+                                  triggerToast('Profissional removido com sucesso.', 'info');
+                                }
+                              });
                             }}
                             className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 transition-colors cursor-pointer"
                             title="Excluir profissional"
@@ -5877,7 +6346,7 @@ export default function App() {
                 <div>
                   <div className="flex flex-wrap items-center gap-2 mb-1.5">
                     <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-800 text-xs font-bold border border-emerald-200/80">
-                      Sigilo Local & Não-Exportação
+                      Banco Integrado & Sigilo Clínico
                     </span>
                     <span className="px-2.5 py-0.5 rounded-full bg-[#f8eff0] text-[#722637] text-xs font-bold border border-[#e6cdd0]">
                       Lei nº 13.709/2018 (LGPD)
@@ -5887,7 +6356,7 @@ export default function App() {
                     TCLE do Sistema & Proteção de Dados (LGPD)
                   </h2>
                   <p className="text-xs sm:text-sm text-[var(--ink-secondary)] mt-1">
-                    Resguardo jurídico de operação local do software, bloqueio de compartilhamento externo e responsabilidade sobre eventuais exportações manuais.
+                    Governança de dados em banco dedicado com acesso exclusivo por código de operador, trilha de auditoria e responsabilidade sobre exportações manuais.
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -5927,13 +6396,13 @@ export default function App() {
                   <div>
                     <h3 className="font-display font-bold text-sm sm:text-base text-[var(--ink-primary)]">
                       {systemLgpdAcceptance.accepted
-                        ? 'Termo Jurídico do Sistema & Sigilo Local Aceito'
-                        : 'Aceite de Uso e Sigilo Local do Sistema Pendente'}
+                        ? 'Termo Jurídico do Sistema & Sigilo Clínico Aceito'
+                        : 'Aceite de Uso e Sigilo Clínico do Sistema Pendente'}
                     </h3>
                     <p className="text-xs text-[var(--ink-secondary)] mt-0.5">
                       {systemLgpdAcceptance.accepted
                         ? `Validado por ${systemLgpdAcceptance.acceptedBy} em ${formatDateBR(systemLgpdAcceptance.acceptedAt)} · Versão ${systemLgpdAcceptance.version}`
-                        : 'Ao aceitar, o operador confirma que os registros permanecem estritamente locais neste ambiente e que eventual exportação manual segue a LGPD.'}
+                        : 'Ao aceitar, o operador confirma o uso restrito em banco dedicado com acesso por código e guarda responsável de impressões ou exportações manuais.'}
                     </p>
                   </div>
                 </div>
@@ -5959,8 +6428,8 @@ export default function App() {
                   </div>
                   <div>
                     <p className="text-xs font-semibold text-[var(--ink-muted)] uppercase tracking-wider">Acesso Seguro</p>
-                    <p className="text-lg font-display font-bold text-[var(--ink-primary)] font-mono-tabular">100% Local</p>
-                    <p className="text-[11px] text-emerald-700 font-medium">Códigos ocultos por PIN</p>
+                    <p className="text-lg font-display font-bold text-[var(--ink-primary)] font-mono-tabular">Código Único</p>
+                    <p className="text-[11px] text-emerald-700 font-medium">Sessão validada no servidor</p>
                   </div>
                 </div>
 
@@ -5969,9 +6438,9 @@ export default function App() {
                     <FileCheck className="w-6 h-6" />
                   </div>
                   <div>
-                    <p className="text-xs font-semibold text-[var(--ink-muted)] uppercase tracking-wider">Não-Exportação</p>
-                    <p className="text-lg font-display font-bold text-[var(--ink-primary)]">Zero Nuvem Auto</p>
-                    <p className="text-[11px] text-[#6f5039] font-medium">Resguardo Art. 11 LGPD</p>
+                    <p className="text-xs font-semibold text-[var(--ink-muted)] uppercase tracking-wider">Fonte Única</p>
+                    <p className="text-lg font-display font-bold text-[var(--ink-primary)]">Banco Dedicado</p>
+                    <p className="text-[11px] text-[#6f5039] font-medium">Sem cache local no navegador</p>
                   </div>
                 </div>
 
@@ -6001,8 +6470,8 @@ export default function App() {
               {/* SELEÇÃO DE ABAS */}
               <div className="flex border-b border-[var(--border-hairline)] gap-2 overflow-x-auto no-scrollbar">
                 {[
-                  { id: 'policy', label: 'TCLE do Sistema & Sigilo Local' },
-                  { id: 'security', label: 'Arquitetura & Prevenção Contra Vazamento' },
+                  { id: 'policy', label: 'TCLE do Sistema & Política LGPD' },
+                  { id: 'security', label: 'Arquitetura & Segurança de Acesso' },
                   { id: 'audit', label: 'Trilha de Auditoria & Segurança' }
                 ].map((tab) => (
                   <button
@@ -6025,10 +6494,10 @@ export default function App() {
                 <div className="bg-white rounded-xl border border-[var(--border-hairline)] p-5 sm:p-8 space-y-6 shadow-2xs">
                   <div className="border-b border-[var(--border-row)] pb-4">
                     <h3 className="text-base sm:text-lg font-display font-bold text-[var(--ink-primary)]">
-                      Termo de Consentimento de Uso do Sistema & Política de Sigilo Local
+                      Termo de Consentimento de Uso do Sistema & Governança de Dados
                     </h3>
                     <p className="text-xs text-[var(--ink-secondary)] mt-1">
-                      Instrumento jurídico interno da plataforma {CLINIC_INFO.name} ({SYSTEM_VERSION}) em conformidade com a Lei nº 13.709/2018 (LGPD).
+                      Instrumento jurídico interno da plataforma {clinicProfile.clinicName || CLINIC_INFO.name} ({SYSTEM_VERSION}) em conformidade com a Lei nº 13.709/2018 (LGPD).
                     </p>
                   </div>
 
@@ -6037,10 +6506,10 @@ export default function App() {
                       <div className="p-4 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] space-y-2">
                         <h4 className="font-bold text-[var(--ink-primary)] flex items-center gap-2">
                           <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                          1. Retenção Estritamente Local (Não-Exportação)
+                          1. Banco Dedicado como Fonte Única
                         </h4>
                         <p className="text-[var(--ink-secondary)] text-xs">
-                          Este software opera prioritariamente sob arquitetura de <strong>sigilo local</strong>: cadastros clínicos, prontuários, evoluções e movimentações financeiras são armazenados localmente no dispositivo autorizado da clínica, sem transmissão automática para bancos externos ou venda/cessão de informações a terceiros.
+                          Este software opera com <strong>banco de dados dedicado como fonte única de verdade</strong>: cadastros clínicos, prontuários, evoluções, documentos emitidos e movimentações financeiras não ficam expostos no armazenamento do navegador e exigem sessão autenticada para leitura ou gravação.
                         </p>
                       </div>
 
@@ -6050,7 +6519,7 @@ export default function App() {
                           2. Resguardo Jurídico em Eventual Exportação
                         </h4>
                         <p className="text-[var(--ink-secondary)] text-xs">
-                          A política padrão do sistema é de <strong>não exportação</strong>. Contudo, caso o usuário autorizado acione ferramentas manuais de extração (download CSV ou impressão em papel timbrado), a responsabilidade pela guarda, transporte e descarte seguro do arquivo passa integralmente ao operador, isentando a arquitetura do software de vazamentos externos fora do ambiente controlado.
+                          O compartilhamento externo não ocorre automaticamente. Caso o operador autorizado acione ferramentas manuais de extração (download CSV ou impressão em papel timbrado), a responsabilidade pela guarda, transporte e descarte seguro do arquivo passa integralmente ao operador.
                         </p>
                       </div>
                     </div>
@@ -6072,9 +6541,9 @@ export default function App() {
                           4. Controladora & Encarregada de Dados (DPO)
                         </h4>
                         <p className="text-[var(--ink-secondary)] text-xs leading-relaxed">
-                          Responsável Técnica & DPO: <strong>{CLINIC_INFO.dentistName}</strong> ({CLINIC_INFO.dentistCro}).<br />
-                          Endereço: {CLINIC_INFO.address} ({CLINIC_INFO.cityState}).<br />
-                          Canal Oficial: <span className="font-mono-tabular text-[#722637] font-semibold">{CLINIC_INFO.email}</span> • {CLINIC_INFO.phone}
+                          Responsável Técnica & DPO: <strong>{clinicProfile.principalDentistName || CLINIC_INFO.dentistName}</strong> ({clinicProfile.principalDentistCro || CLINIC_INFO.dentistCro}).<br />
+                          Endereço: {clinicProfile.clinicAddress || CLINIC_INFO.address} ({clinicProfile.clinicCityState || CLINIC_INFO.cityState}).<br />
+                          Canal Oficial: <span className="font-mono-tabular text-[#722637] font-semibold">{clinicProfile.clinicEmail || CLINIC_INFO.email}</span> • {clinicProfile.clinicPhone || CLINIC_INFO.phone}
                         </p>
                       </div>
                     </div>
@@ -6090,7 +6559,7 @@ export default function App() {
                       Arquitetura de Segurança Técnica & Prevenção Contra Vazamento
                     </h3>
                     <p className="text-xs text-[var(--ink-secondary)] mt-1">
-                      Medidas preventivas técnicas e operacionais para resguardar a integridade, confidencialidade e segurança jurídica.
+                      Medidas preventivas técnicas e operacionais aplicadas no servidor e na interface clínica para resguardar integridade e confidencialidade.
                     </p>
                   </div>
 
@@ -6099,9 +6568,9 @@ export default function App() {
                       <div className="w-10 h-10 rounded-xl bg-[#f8eff0] text-[#722637] flex items-center justify-center mb-3">
                         <Lock className="w-5 h-5" />
                       </div>
-                      <h4 className="font-bold text-[var(--ink-primary)] text-sm">Autenticação com Códigos Ocultos</h4>
+                      <h4 className="font-bold text-[var(--ink-primary)] text-sm">Autenticação por Código de Acesso</h4>
                       <p className="text-xs text-[var(--ink-secondary)] leading-relaxed">
-                        Acesso condicionado a código pessoal estritamente protegido. A interface mascara os dígitos e bloqueia acessos não autorizados.
+                        Acesso condicionado a código pessoal validado exclusivamente no servidor, com permissões por perfil e bloqueio imediato de sessões não autorizadas.
                       </p>
                     </div>
 
@@ -6109,9 +6578,9 @@ export default function App() {
                       <div className="w-10 h-10 rounded-xl bg-[#f5efe9] text-[#6f5039] flex items-center justify-center mb-3">
                         <ShieldCheck className="w-5 h-5" />
                       </div>
-                      <h4 className="font-bold text-[var(--ink-primary)] text-sm">Sessão Isolada & Controle Local</h4>
+                      <h4 className="font-bold text-[var(--ink-primary)] text-sm">Sessão Protegida & Zero Cache Local</h4>
                       <p className="text-xs text-[var(--ink-secondary)] leading-relaxed">
-                        A sessão autenticada fica isolada no navegador autorizado e o bloqueio imediato encerra o acesso em um clique.
+                        Sessão assinada com cookie HttpOnly e zero gravação de dados clínicos em armazenamento persistente do navegador.
                       </p>
                     </div>
 
@@ -6119,9 +6588,9 @@ export default function App() {
                       <div className="w-10 h-10 rounded-xl bg-rose-50 text-rose-700 flex items-center justify-center mb-3">
                         <ShieldAlert className="w-5 h-5" />
                       </div>
-                      <h4 className="font-bold text-[var(--ink-primary)] text-sm">Cadeia de Custódia & Assinaturas</h4>
+                      <h4 className="font-bold text-[var(--ink-primary)] text-sm">Auditoria & Cadeia de Custódia</h4>
                       <p className="text-xs text-[var(--ink-secondary)] leading-relaxed">
-                        Assinaturas digitais vinculadas individualmente a cada procedimento executado e orçamento autorizado dentro do prontuário.
+                        Cada autenticação, criação, edição e exclusão é registrada automaticamente na trilha de auditoria vinculada ao operador responsável.
                       </p>
                     </div>
                   </div>
@@ -6130,76 +6599,103 @@ export default function App() {
 
               {/* CONTEÚDO SUB-ABA 3: TRILHA DE AUDITORIA */}
               {lgpdSubTab === 'audit' && (
-                <div className="bg-white rounded-xl border border-[var(--border-hairline)] p-5 sm:p-8 space-y-6 shadow-2xs">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[var(--border-row)] pb-4">
+                <div className="bg-white rounded-xl border border-[var(--border-hairline)] p-5 sm:p-8 space-y-5 shadow-2xs">
+                  <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-[var(--border-row)] pb-4">
                     <div>
                       <h3 className="text-base sm:text-lg font-display font-bold text-[var(--ink-primary)]">
-                        Registro Imutável de Atividades & Auditoria (Audit Log)
+                        Registro de Atividades & Auditoria por Código de Acesso
                       </h3>
                       <p className="text-xs text-[var(--ink-secondary)] mt-0.5">
-                        Trilha de conformidade para comprovação de acesso conforme Art. 6º e 46 da LGPD.
+                        Histórico real de autenticações e operações gravadas no banco conforme Art. 6º e 46 da LGPD.
                       </p>
                     </div>
-                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-emerald-50 text-emerald-700 text-xs font-semibold border border-emerald-200 self-start">
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      Auditoria Contínua Ativa
-                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-emerald-50 text-emerald-700 text-xs font-semibold border border-emerald-200">
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        {auditLogs.length} registro(s)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={refreshAuditLogs}
+                        disabled={loadingAuditLogs}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[var(--border-control)] bg-white hover:bg-[var(--bg-subtle)] text-xs font-semibold text-[var(--ink-primary)] cursor-pointer disabled:opacity-60"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 text-[#722637] ${loadingAuditLogs ? 'animate-spin' : ''}`} />
+                        <span>{loadingAuditLogs ? 'Atualizando...' : 'Atualizar'}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="relative max-w-md">
+                    <Search className="w-4 h-4 text-[var(--ink-muted)] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={auditSearch}
+                      onChange={(e) => setAuditSearch(e.target.value)}
+                      placeholder="Filtrar por operador, ação, módulo ou resumo..."
+                      className="w-full pl-10 pr-4 py-2 rounded-xl border border-[var(--border-control)] text-xs sm:text-sm outline-none focus:border-[#722637]"
+                    />
                   </div>
 
                   <div className="overflow-x-auto">
-                    <table className="w-full min-w-[640px] text-left text-xs sm:text-sm">
+                    <table className="w-full min-w-[680px] text-left text-xs sm:text-sm">
                       <thead>
                         <tr className="border-b border-[var(--border-hairline)] text-xs uppercase text-[var(--ink-muted)]">
                           <th className="py-3 px-3">Data / Hora</th>
-                          <th className="py-3 px-3">Usuário Autenticado</th>
-                          <th className="py-3 px-3">Ação Registrada</th>
-                          <th className="py-3 px-3">Módulo / Recurso</th>
-                          <th className="py-3 px-3 text-center">Status Legal</th>
+                          <th className="py-3 px-3">Operador</th>
+                          <th className="py-3 px-3">Ação</th>
+                          <th className="py-3 px-3">Módulo</th>
+                          <th className="py-3 px-3">Detalhamento</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[var(--border-row)]">
-                        {[
-                          {
-                            time: 'Sessão Atual',
-                            user: authenticatedUser?.name || CLINIC_INFO.dentistName,
-                            action: 'Autenticação validada com proteção de sessão local',
-                            module: `Acesso ${CLINIC_INFO.name}`,
-                            status: 'Conforme LGPD'
-                          },
-                          {
-                            time: 'Sessão Atual',
-                            user: authenticatedUser?.name || CLINIC_INFO.dentistName,
-                            action: 'Consulta protegida de prontuário e assinaturas digitais',
-                            module: 'Pacientes & Prontuário',
-                            status: 'Auditado'
-                          },
-                          {
-                            time: 'Sessão Atual',
-                            user: systemLgpdAcceptance.acceptedBy || CLINIC_INFO.dentistName,
-                            action: systemLgpdAcceptance.accepted
-                              ? `Aceite do Termo de Sigilo Local (${systemLgpdAcceptance.version})`
-                              : 'Aguardando confirmação do Termo de Sigilo Local',
-                            module: 'TCLE do Sistema / LGPD',
-                            status: systemLgpdAcceptance.accepted ? 'Validado' : 'Pendente'
+                        {(() => {
+                          const q = auditSearch.trim().toLowerCase();
+                          const filteredLogs = !q
+                            ? auditLogs
+                            : auditLogs.filter((log) =>
+                                [log.userName, log.userRole, log.action, log.module, log.summary]
+                                  .filter(Boolean)
+                                  .some((v) => String(v).toLowerCase().includes(q))
+                              );
+
+                          if (filteredLogs.length === 0) {
+                            return (
+                              <tr>
+                                <td colSpan={5} className="py-8 px-4 text-center text-xs text-[var(--ink-muted)]">
+                                  {loadingAuditLogs
+                                    ? 'Carregando trilha de auditoria do banco de dados...'
+                                    : 'Nenhum registro de auditoria encontrado para o filtro informado.'}
+                                </td>
+                              </tr>
+                            );
                           }
-                        ].map((log, i) => (
-                          <tr key={i} className="hover:bg-[var(--bg-subtle)]">
-                            <td className="py-3 px-3 font-mono-tabular text-[var(--ink-muted)] text-xs whitespace-nowrap">{log.time}</td>
-                            <td className="py-3 px-3 font-medium text-[var(--ink-primary)]">{log.user}</td>
-                            <td className="py-3 px-3 text-[var(--ink-secondary)]">{log.action}</td>
-                            <td className="py-3 px-3">
-                              <span className="px-2 py-0.5 rounded-lg bg-[#f8eff0] text-[#6f5039] text-xs font-medium whitespace-nowrap">
-                                {log.module}
-                              </span>
-                            </td>
-                            <td className="py-3 px-3 text-center">
-                              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 text-xs font-semibold whitespace-nowrap">
-                                <CheckCircle2 className="w-3 h-3" />
-                                {log.status}
-                              </span>
-                            </td>
-                          </tr>
-                        ))}
+
+                          return filteredLogs.map((log) => (
+                            <tr key={log.id} className="hover:bg-[var(--bg-subtle)]">
+                              <td className="py-3 px-3 font-mono-tabular text-[var(--ink-muted)] text-xs whitespace-nowrap">
+                                {log.createdAt ? new Date(log.createdAt).toLocaleString('pt-BR') : '-'}
+                              </td>
+                              <td className="py-3 px-3">
+                                <div className="font-medium text-[var(--ink-primary)]">{log.userName || 'Sistema'}</div>
+                                {log.userRole && (
+                                  <div className="text-[11px] text-[var(--ink-muted)]">{log.userRole}</div>
+                                )}
+                              </td>
+                              <td className="py-3 px-3 font-mono-tabular text-xs font-semibold text-[#722637] whitespace-nowrap">
+                                {log.action}
+                              </td>
+                              <td className="py-3 px-3">
+                                <span className="px-2 py-0.5 rounded-lg bg-[#f8eff0] text-[#6f5039] text-xs font-medium whitespace-nowrap">
+                                  {log.module}
+                                </span>
+                              </td>
+                              <td className="py-3 px-3 text-[var(--ink-secondary)] text-xs">
+                                {log.summary}
+                              </td>
+                            </tr>
+                          ));
+                        })()}
                       </tbody>
                     </table>
                   </div>
@@ -6272,7 +6768,7 @@ export default function App() {
         </div>
       )}
 
-      {/* MODAL 2: NOVO PACIENTE */}
+      {/* MODAL 2: NOVO / EDITAR PACIENTE */}
       {showNewPatientModal && (
         <div className="fixed inset-0 z-50 bg-[#1b1312]/70 backdrop-blur-xs flex items-center justify-center p-4">
           <form
@@ -6280,10 +6776,15 @@ export default function App() {
             className="bg-white rounded-2xl max-w-md w-full p-5 sm:p-6 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto border border-[var(--border-hairline)]"
           >
             <div className="flex items-center justify-between">
-              <h3 className="font-display font-bold text-lg text-[var(--ink-primary)]">Cadastrar Novo Paciente</h3>
+              <h3 className="font-display font-bold text-lg text-[var(--ink-primary)]">
+                {editingPatientId ? 'Editar Dados do Paciente' : 'Cadastrar Novo Paciente'}
+              </h3>
               <button
                 type="button"
-                onClick={() => setShowNewPatientModal(false)}
+                onClick={() => {
+                  setShowNewPatientModal(false);
+                  setEditingPatientId(null);
+                }}
                 className="p-1.5 rounded-lg text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
               >
                 <X className="w-5 h-5" />
@@ -6352,7 +6853,10 @@ export default function App() {
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
-                onClick={() => setShowNewPatientModal(false)}
+                onClick={() => {
+                  setShowNewPatientModal(false);
+                  setEditingPatientId(null);
+                }}
                 className="px-4 py-2.5 rounded-xl bg-[var(--bg-subtle)] text-[var(--ink-secondary)] text-sm font-semibold cursor-pointer"
               >
                 Cancelar
@@ -6361,14 +6865,14 @@ export default function App() {
                 type="submit"
                 className="px-5 py-2.5 rounded-xl bg-[#722637] hover:bg-[#5a1d2b] text-white text-sm font-bold cursor-pointer"
               >
-                Salvar Paciente
+                {editingPatientId ? 'Salvar Alterações' : 'Salvar Paciente'}
               </button>
             </div>
           </form>
         </div>
       )}
 
-      {/* MODAL 3: NOVO ORÇAMENTO */}
+      {/* MODAL 3: NOVO / EDITAR ORÇAMENTO */}
       {showNewBudgetModal && selectedPatient && (
         <div className="fixed inset-0 z-50 bg-[#1b1312]/70 backdrop-blur-xs flex items-center justify-center p-4">
           <form
@@ -6377,11 +6881,16 @@ export default function App() {
           >
             <div className="flex items-center justify-between">
               <h3 className="font-display font-bold text-lg text-[var(--ink-primary)]">
-                Novo Plano de Tratamento — {selectedPatient.name}
+                {editingBudgetId
+                  ? `Editar Orçamento — ${selectedPatient.name}`
+                  : `Novo Plano de Tratamento — ${selectedPatient.name}`}
               </h3>
               <button
                 type="button"
-                onClick={() => setShowNewBudgetModal(false)}
+                onClick={() => {
+                  setShowNewBudgetModal(false);
+                  setEditingBudgetId(null);
+                }}
                 className="p-1.5 rounded-lg text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
               >
                 <X className="w-5 h-5" />
@@ -6514,7 +7023,10 @@ export default function App() {
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
-                onClick={() => setShowNewBudgetModal(false)}
+                onClick={() => {
+                  setShowNewBudgetModal(false);
+                  setEditingBudgetId(null);
+                }}
                 className="px-4 py-2.5 rounded-xl bg-[var(--bg-subtle)] text-[var(--ink-secondary)] text-sm font-semibold cursor-pointer"
               >
                 Cancelar
@@ -6523,14 +7035,14 @@ export default function App() {
                 type="submit"
                 className="px-5 py-2.5 rounded-xl bg-[#722637] hover:bg-[#5a1d2b] text-white text-sm font-bold cursor-pointer"
               >
-                Salvar Orçamento
+                {editingBudgetId ? 'Salvar Alterações' : 'Salvar Orçamento'}
               </button>
             </div>
           </form>
         </div>
       )}
 
-      {/* MODAL 4: NOVA EVOLUÇÃO CLÍNICA */}
+      {/* MODAL 4: NOVA / EDITAR EVOLUÇÃO CLÍNICA */}
       {showNewEvolutionModal && selectedPatient && (
         <div className="fixed inset-0 z-50 bg-[#1b1312]/70 backdrop-blur-xs flex items-center justify-center p-4">
           <form
@@ -6538,10 +7050,15 @@ export default function App() {
             className="bg-white rounded-2xl max-w-lg w-full p-5 sm:p-6 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto border border-[var(--border-hairline)]"
           >
             <div className="flex items-center justify-between">
-              <h3 className="font-display font-bold text-lg text-[var(--ink-primary)]">Registrar Evolução Clínica</h3>
+              <h3 className="font-display font-bold text-lg text-[var(--ink-primary)]">
+                {editingEvolutionId ? 'Editar Evolução Clínica' : 'Registrar Evolução Clínica'}
+              </h3>
               <button
                 type="button"
-                onClick={() => setShowNewEvolutionModal(false)}
+                onClick={() => {
+                  setShowNewEvolutionModal(false);
+                  setEditingEvolutionId(null);
+                }}
                 className="p-1.5 rounded-lg text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
               >
                 <X className="w-5 h-5" />
@@ -6636,7 +7153,10 @@ export default function App() {
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
-                onClick={() => setShowNewEvolutionModal(false)}
+                onClick={() => {
+                  setShowNewEvolutionModal(false);
+                  setEditingEvolutionId(null);
+                }}
                 className="px-4 py-2.5 rounded-xl bg-[var(--bg-subtle)] text-[var(--ink-secondary)] text-sm font-semibold cursor-pointer"
               >
                 Cancelar
@@ -6645,14 +7165,14 @@ export default function App() {
                 type="submit"
                 className="px-5 py-2.5 rounded-xl bg-[#722637] hover:bg-[#5a1d2b] text-white text-sm font-bold cursor-pointer"
               >
-                Salvar Evolução
+                {editingEvolutionId ? 'Salvar Alterações' : 'Salvar Evolução'}
               </button>
             </div>
           </form>
         </div>
       )}
 
-      {/* MODAL 5: NOVO AGENDAMENTO */}
+      {/* MODAL 5: NOVO / EDITAR AGENDAMENTO */}
       {showNewAptModal && (
         <div className="fixed inset-0 z-50 bg-[#1b1312]/70 backdrop-blur-xs flex items-center justify-center p-4">
           <form
@@ -6660,10 +7180,15 @@ export default function App() {
             className="bg-white rounded-2xl max-w-md w-full p-5 sm:p-6 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto border border-[var(--border-hairline)]"
           >
             <div className="flex items-center justify-between">
-              <h3 className="font-display font-bold text-lg text-[var(--ink-primary)]">Novo Agendamento</h3>
+              <h3 className="font-display font-bold text-lg text-[var(--ink-primary)]">
+                {editingAptId ? 'Editar Agendamento' : 'Novo Agendamento'}
+              </h3>
               <button
                 type="button"
-                onClick={() => setShowNewAptModal(false)}
+                onClick={() => {
+                  setShowNewAptModal(false);
+                  setEditingAptId(null);
+                }}
                 className="p-1.5 rounded-lg text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
               >
                 <X className="w-5 h-5" />
@@ -6749,7 +7274,10 @@ export default function App() {
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
-                onClick={() => setShowNewAptModal(false)}
+                onClick={() => {
+                  setShowNewAptModal(false);
+                  setEditingAptId(null);
+                }}
                 className="px-4 py-2.5 rounded-xl bg-[var(--bg-subtle)] text-[var(--ink-secondary)] text-sm font-semibold cursor-pointer"
               >
                 Cancelar
@@ -6758,14 +7286,14 @@ export default function App() {
                 type="submit"
                 className="px-5 py-2.5 rounded-xl bg-[#722637] hover:bg-[#5a1d2b] text-white text-sm font-bold cursor-pointer"
               >
-                Agendar
+                {editingAptId ? 'Salvar Alterações' : 'Agendar'}
               </button>
             </div>
           </form>
         </div>
       )}
 
-      {/* MODAL 6: NOVO LANÇAMENTO FINANCEIRO */}
+      {/* MODAL 6: NOVO / EDITAR LANÇAMENTO FINANCEIRO */}
       {showNewTransactionModal && (
         <div className="fixed inset-0 z-50 bg-[#1b1312]/70 backdrop-blur-xs flex items-center justify-center p-4">
           <form
@@ -6773,10 +7301,15 @@ export default function App() {
             className="bg-white rounded-2xl max-w-md w-full p-5 sm:p-6 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto border border-[var(--border-hairline)]"
           >
             <div className="flex items-center justify-between">
-              <h3 className="font-display font-bold text-lg text-[var(--ink-primary)]">Novo Lançamento Financeiro</h3>
+              <h3 className="font-display font-bold text-lg text-[var(--ink-primary)]">
+                {editingTransactionId ? 'Editar Lançamento Financeiro' : 'Novo Lançamento Financeiro'}
+              </h3>
               <button
                 type="button"
-                onClick={() => setShowNewTransactionModal(false)}
+                onClick={() => {
+                  setShowNewTransactionModal(false);
+                  setEditingTransactionId(null);
+                }}
                 className="p-1.5 rounded-lg text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
               >
                 <X className="w-5 h-5" />
@@ -6881,7 +7414,10 @@ export default function App() {
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
-                onClick={() => setShowNewTransactionModal(false)}
+                onClick={() => {
+                  setShowNewTransactionModal(false);
+                  setEditingTransactionId(null);
+                }}
                 className="px-4 py-2.5 rounded-xl bg-[var(--bg-subtle)] text-[var(--ink-secondary)] text-sm font-semibold cursor-pointer"
               >
                 Cancelar
@@ -6890,7 +7426,7 @@ export default function App() {
                 type="submit"
                 className="px-5 py-2.5 rounded-xl bg-[#722637] hover:bg-[#5a1d2b] text-white text-sm font-bold cursor-pointer"
               >
-                Lançar
+                {editingTransactionId ? 'Salvar Alterações' : 'Lançar'}
               </button>
             </div>
           </form>
@@ -7183,6 +7719,47 @@ export default function App() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 10: CONFIRMAÇÃO DE EXCLUSÃO NO BANCO DE DADOS */}
+      {confirmDeleteModal && (
+        <div className="fixed inset-0 z-50 bg-[#1b1312]/70 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-5 sm:p-6 shadow-2xl space-y-4 border border-[var(--border-hairline)]">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-rose-50 text-rose-600 border border-rose-200 flex items-center justify-center shrink-0">
+                <Trash2 className="w-5 h-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <h3 className="font-display font-bold text-base sm:text-lg text-[var(--ink-primary)]">
+                  {confirmDeleteModal.title || 'Confirmar Exclusão'}
+                </h3>
+                <p className="text-xs sm:text-sm text-[var(--ink-secondary)] mt-1 leading-relaxed">
+                  {confirmDeleteModal.message}
+                </p>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteModal(null)}
+                className="px-4 py-2.5 rounded-xl bg-[var(--bg-subtle)] text-[var(--ink-secondary)] text-sm font-semibold cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const handler = confirmDeleteModal.onConfirm;
+                  setConfirmDeleteModal(null);
+                  if (typeof handler === 'function') handler();
+                }}
+                className="px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-bold cursor-pointer"
+              >
+                Excluir do Banco
+              </button>
+            </div>
           </div>
         </div>
       )}

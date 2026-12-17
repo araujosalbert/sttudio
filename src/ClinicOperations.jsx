@@ -1,14 +1,15 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import Panel from './modules/clinic-operations/components/Panel.jsx';
 import SignaturePadCanvas from './modules/patients/SignaturePadCanvas.jsx';
 import PatientSearchSelect from './components/PatientSearchSelect.jsx';
-import { readOperationsState, saveOperationsState, formatTodayPtBr } from './modules/clinic-operations/utils.js';
+import { formatTodayPtBr } from './modules/clinic-operations/utils.js';
 import { openLetterheadDocument, openExternalLinkSafe, escapeHtml } from './utils/letterheadPrint.js';
 import { CLINIC_INFO } from './constants/versioning.js';
 import {
   FileText,
   MessageCircle,
   Building2,
+  History,
   Plus,
   Printer,
   ExternalLink,
@@ -28,10 +29,9 @@ import {
   Minus,
   Trash2,
   Save,
-  RotateCcw
+  RotateCcw,
+  Search
 } from 'lucide-react';
-
-const KEY = 'odontoflow_operations_v2';
 
 const QUICK_MEDICATIONS = [
   { name: 'Amoxicilina 500mg', qty: '01 cx', posology: 'Tomar 01 comprimido de 08 em 08 horas por 07 dias.' },
@@ -119,15 +119,19 @@ export default function ClinicOperations({
   preselectedPatientId = '',
   remoteTemplates = null,
   remoteClinicName = '',
+  remoteClinicProfile = null,
+  issuedDocuments = [],
   onSaveRemoteTemplate,
   onDeleteRemoteTemplate,
   onSaveRemoteClinicName,
+  onSaveRemoteClinicProfile,
+  onSaveIssuedDocument,
+  onDeleteIssuedDocument,
 }) {
-  const stored = useMemo(() => readOperationsState(KEY), []);
   const [section, setSection] = useState('documents');
   const [templates, setTemplates] = useState(() => {
-    const saved = Array.isArray(remoteTemplates) && remoteTemplates.length > 0 ? remoteTemplates : stored.templates;
-    if (Array.isArray(saved) && saved.length > 0) {
+    const saved = Array.isArray(remoteTemplates) && remoteTemplates.length > 0 ? remoteTemplates : [];
+    if (saved.length > 0) {
       const merged = [...saved];
       DEFAULT_TEMPLATES.forEach((def) => {
         if (!merged.some((t) => t.id === def.id)) merged.push(def);
@@ -137,13 +141,30 @@ export default function ClinicOperations({
     return DEFAULT_TEMPLATES;
   });
 
-  const [clinicName, setClinicName] = useState(remoteClinicName || stored.clinicName || CLINIC_INFO.name);
+  const buildProfileState = (src, fallbackName) => ({
+    clinicName: src?.clinicName || fallbackName || CLINIC_INFO.name,
+    clinicSubtitle: src?.clinicSubtitle || CLINIC_INFO.subtitle || 'Odontologia Especializada',
+    clinicEmail: src?.clinicEmail || CLINIC_INFO.email,
+    clinicPhone: src?.clinicPhone || CLINIC_INFO.phone,
+    clinicAddress: src?.clinicAddress || CLINIC_INFO.address,
+    clinicCityState: src?.clinicCityState || CLINIC_INFO.cityState || 'São Paulo - SP',
+    clinicInstagram: src?.clinicInstagram || CLINIC_INFO.instagram,
+    principalDentistName: src?.principalDentistName || CLINIC_INFO.dentistName,
+    principalDentistCro: src?.principalDentistCro || CLINIC_INFO.croShort,
+  });
+
+  const [clinicProfileForm, setClinicProfileForm] = useState(() =>
+    buildProfileState(remoteClinicProfile, remoteClinicName)
+  );
+  const clinicName = clinicProfileForm.clinicName;
+  const [historySearch, setHistorySearch] = useState('');
+
   const [selectedPatientId, setSelectedPatientId] = useState(preselectedPatientId || patients[0]?.id || '');
   const [customPatientName, setCustomPatientName] = useState('');
   const [customPatientCpf, setCustomPatientCpf] = useState('');
   const [selectedTemplateId, setSelectedTemplateId] = useState('receituario');
   const [docTitle, setDocTitle] = useState('RECEITUÁRIO');
-  const [professional, setProfessional] = useState(dentists[0]?.name || CLINIC_INFO.dentistName);
+  const [professional, setProfessional] = useState(dentists[0]?.name || clinicProfileForm.principalDentistName || CLINIC_INFO.dentistName);
   const [docDate, setDocDate] = useState(formatTodayPtBr());
 
   // Rich text editor state (DOM ref keeps cursor stable while typing like Word)
@@ -193,10 +214,8 @@ export default function ClinicOperations({
   }, [remoteTemplates]);
 
   useEffect(() => {
-    if (remoteClinicName) {
-      setClinicName(remoteClinicName);
-    }
-  }, [remoteClinicName]);
+    setClinicProfileForm(buildProfileState(remoteClinicProfile, remoteClinicName));
+  }, [remoteClinicProfile, remoteClinicName]);
 
   // Sync editor DOM only when switching templates or resetting
   useEffect(() => {
@@ -209,9 +228,6 @@ export default function ClinicOperations({
   const effectivePatientName = customPatientName.trim() || patient?.name || '';
   const effectivePatientCpf = customPatientCpf.trim() || patient?.cpf || '';
   const dentistObj = dentists.find((d) => d.name === professional);
-
-  const persist = (nextTemplates = templates, nextClinic = clinicName) =>
-    saveOperationsState(KEY, { templates: nextTemplates, clinicName: nextClinic });
 
   const showNotice = (msg) => {
     setFeedbackMsg(msg);
@@ -291,7 +307,7 @@ export default function ClinicOperations({
     }
   };
 
-  const handleSaveAsTemplate = (e) => {
+  const handleSaveAsTemplate = async (e) => {
     e.preventDefault();
     if (!newTemplateName.trim()) return;
     const cleanBody = sanitizeEditorHtml(editorRef.current?.innerHTML || editorHtml);
@@ -308,18 +324,16 @@ export default function ClinicOperations({
     setTemplates(next);
     setSelectedTemplateId(newTpl.id);
     setNewTemplateName('');
-    persist(next);
-    onSaveRemoteTemplate?.(newTpl);
-    showNotice(`Modelo "${newTpl.name}" salvo com sucesso!`);
+    await onSaveRemoteTemplate?.(newTpl);
+    showNotice(`Modelo "${newTpl.name}" salvo no banco de dados!`);
   };
 
-  const handleDeleteTemplate = (tplId) => {
+  const handleDeleteTemplate = async (tplId) => {
     const isDefault = DEFAULT_TEMPLATES.some((d) => d.id === tplId);
     if (isDefault) return;
     const next = templates.filter((t) => t.id !== tplId);
     setTemplates(next);
-    persist(next);
-    onDeleteRemoteTemplate?.(tplId);
+    await onDeleteRemoteTemplate?.(tplId);
     handleSelectTemplate(DEFAULT_TEMPLATES[0]);
     showNotice('Modelo personalizado removido.');
   };
@@ -329,25 +343,31 @@ export default function ClinicOperations({
       paciente: escapeHtml(effectivePatientName || '[Nome do Paciente]'),
       cpf: escapeHtml(effectivePatientCpf || '[CPF]'),
       procedimento: 'Atendimento Odontológico',
-      profissional: escapeHtml(professional || CLINIC_INFO.dentistName),
-      cro: escapeHtml(dentistObj?.cro || CLINIC_INFO.croShort),
+      profissional: escapeHtml(professional || clinicProfileForm.principalDentistName || CLINIC_INFO.dentistName),
+      cro: escapeHtml(dentistObj?.cro || clinicProfileForm.principalDentistCro || CLINIC_INFO.croShort),
       data: escapeHtml(docDate || formatTodayPtBr()),
       clinica: escapeHtml(clinicName || CLINIC_INFO.name)
     };
     return sanitizeEditorHtml(rawHtml).replace(/{{(\w+)}}/g, (_, key) => vars[key] ?? '');
   };
 
-  const handlePrintLetterhead = () => {
+  const handlePrintLetterhead = async () => {
     const currentRawHtml = editorRef.current?.innerHTML || editorHtml;
     const finalHtml = resolveVariablesHtml(currentRawHtml);
+    const activeTpl = templates.find((t) => t.id === selectedTemplateId);
+    const resolvedDocTitle = docTitle.trim().toUpperCase() || activeTpl?.name?.toUpperCase() || 'DOCUMENTO';
+    const resolvedDentistName = professional || clinicProfileForm.principalDentistName || CLINIC_INFO.dentistName;
+    const resolvedDentistCro = dentistObj?.cro || clinicProfileForm.principalDentistCro || CLINIC_INFO.croShort;
+
     openLetterheadDocument({
-      documentTitle: docTitle.trim().toUpperCase(),
+      documentTitle: resolvedDocTitle,
       patientName: effectivePatientName,
       patientCpf: effectivePatientCpf,
       dateText: docDate || formatTodayPtBr(),
       bodyHtml: finalHtml,
-      dentistName: professional || CLINIC_INFO.dentistName,
-      dentistCro: dentistObj?.cro || CLINIC_INFO.croShort,
+      clinicProfile: clinicProfileForm,
+      dentistName: resolvedDentistName,
+      dentistCro: resolvedDentistCro,
       patientSignatureUrl: digitalSigUrl,
       patientSignatureLabel: effectivePatientName
         ? `Assinatura — ${effectivePatientName}`
@@ -357,7 +377,44 @@ export default function ClinicOperations({
       includeDentistSignatureSpace: true,
       includeDentistSignatureLine: includeDentistLine
     });
-    showNotice('Papel timbrado enviado para impressão / salvar PDF.');
+
+    if (onSaveIssuedDocument) {
+      const plainText = (editorRef.current?.innerText || '').trim();
+      await onSaveIssuedDocument({
+        id: `doc-${Date.now()}`,
+        patientId: patient?.id || '',
+        patientName: effectivePatientName || 'Paciente não vinculado',
+        patientCpf: effectivePatientCpf || '',
+        category: activeTpl?.category || 'Documento',
+        docTitle: resolvedDocTitle,
+        dentistName: resolvedDentistName,
+        dentistCro: resolvedDentistCro,
+        bodyHtml: finalHtml,
+        plainText,
+        includePatientSig,
+        includeDentistLine,
+        issuedAt: `${docDate || formatTodayPtBr()} ${new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`,
+      });
+    }
+
+    showNotice('Documento salvo no histórico e enviado para impressão.');
+  };
+
+  const handleReprintIssuedDoc = (doc) => {
+    openLetterheadDocument({
+      documentTitle: doc.docTitle || 'DOCUMENTO',
+      patientName: doc.patientName === 'Paciente não vinculado' ? '' : doc.patientName,
+      patientCpf: doc.patientCpf || '',
+      dateText: (doc.issuedAt || '').split(' ')[0] || formatTodayPtBr(),
+      bodyHtml: sanitizeEditorHtml(doc.bodyHtml),
+      plainText: doc.plainText || '',
+      clinicProfile: clinicProfileForm,
+      dentistName: doc.dentistName || clinicProfileForm.principalDentistName,
+      dentistCro: doc.dentistCro || clinicProfileForm.principalDentistCro,
+      includePatientSignatureSpace: Boolean(doc.includePatientSig),
+      includeDentistSignatureSpace: true,
+      includeDentistSignatureLine: doc.includeDentistLine !== false,
+    });
   };
 
   const sendWhatsAppLink = () => {
@@ -374,8 +431,20 @@ export default function ClinicOperations({
     showNotice('Conversa do WhatsApp aberta.');
   };
 
+  const filteredIssuedDocs = issuedDocuments.filter((d) => {
+    const q = historySearch.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      String(d.patientName || '').toLowerCase().includes(q) ||
+      String(d.docTitle || '').toLowerCase().includes(q) ||
+      String(d.category || '').toLowerCase().includes(q) ||
+      String(d.dentistName || '').toLowerCase().includes(q)
+    );
+  });
+
   const nav = [
     ['documents', FileText, 'Papel Timbrado & Receituário'],
+    ['history', History, `Histórico Emitido (${issuedDocuments.length})`],
     ['whatsapp', MessageCircle, 'WhatsApp'],
     ['clinic', Building2, 'Dados da Clínica']
   ];
@@ -987,15 +1056,92 @@ export default function ClinicOperations({
 
                 {/* Rodapé oficial do Papel Timbrado */}
                 <div className="relative z-10 mt-8 pt-4 border-t border-[#d8bcc1]/60 grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] text-[#2c201e]">
-                  <div>📍 {CLINIC_INFO.address}</div>
-                  <div className="sm:text-right">✆ {CLINIC_INFO.phone}</div>
-                  <div>✉ {CLINIC_INFO.email}</div>
-                  <div className="sm:text-right">◎ {CLINIC_INFO.instagram}</div>
+                  <div>📍 {clinicProfileForm.clinicAddress}</div>
+                  <div className="sm:text-right">✆ {clinicProfileForm.clinicPhone}</div>
+                  <div>✉ {clinicProfileForm.clinicEmail}</div>
+                  <div className="sm:text-right">◎ {clinicProfileForm.clinicInstagram}</div>
                 </div>
               </div>
             </div>
           </div>
         </div>
+      )}
+
+      {section === 'history' && (
+        <Panel
+          title="Histórico de Documentos Emitidos"
+          subtitle="Receituários, atestados, declarações e termos salvos no banco de dados para consulta e reimpressão"
+          icon={History}
+        >
+          <div className="space-y-4">
+            <div className="relative max-w-md">
+              <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--ink-muted)]" />
+              <input
+                value={historySearch}
+                onChange={(e) => setHistorySearch(e.target.value)}
+                placeholder="Buscar por paciente, título ou categoria..."
+                className="w-full rounded-xl border border-[var(--border-control)] bg-white pl-9 pr-3 py-2 text-xs sm:text-sm outline-none focus:border-[#722637]"
+              />
+            </div>
+
+            {filteredIssuedDocs.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-[var(--border-control)] p-8 text-center text-xs sm:text-sm text-[var(--ink-muted)]">
+                Nenhum documento emitido encontrado. Ao imprimir ou salvar PDF na aba Papel Timbrado, o registro aparecerá automaticamente aqui.
+              </div>
+            ) : (
+              <div className="divide-y divide-[var(--border-row)] rounded-xl border border-[var(--border-hairline)] bg-white overflow-hidden">
+                {filteredIssuedDocs.map((doc) => (
+                  <div
+                    key={doc.id}
+                    className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 hover:bg-[var(--bg-subtle)]/60 transition-colors"
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs font-bold uppercase tracking-wide text-[#722637]">
+                          {doc.docTitle}
+                        </span>
+                        <span className="text-[11px] font-medium px-2 py-0.5 rounded-md bg-[#f8eff0] text-[#722637] border border-[#e6cdd0]">
+                          {doc.category}
+                        </span>
+                      </div>
+                      <p className="text-sm font-semibold text-[var(--ink-primary)] truncate">
+                        Paciente: {doc.patientName}
+                        {doc.patientCpf ? ` · CPF ${doc.patientCpf}` : ''}
+                      </p>
+                      <p className="text-[11px] text-[var(--ink-muted)]">
+                        Emitido em {doc.issuedAt} · Profissional: {doc.dentistName || '-'}
+                        {doc.issuedByName ? ` · Operador: ${doc.issuedByName}` : ''}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleReprintIssuedDoc(doc)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-[#e6cdd0] bg-[#f8eff0] hover:bg-[#f1dfe2] px-3 py-2 text-xs font-semibold text-[#722637] cursor-pointer"
+                      >
+                        <Printer size={14} />
+                        Reimprimir
+                      </button>
+                      {onDeleteIssuedDocument && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await onDeleteIssuedDocument(doc.id);
+                            showNotice('Registro do histórico excluído.');
+                          }}
+                          className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 px-2.5 py-2 text-xs font-semibold text-rose-700 cursor-pointer"
+                          title="Excluir do histórico"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </Panel>
       )}
 
       {section === 'whatsapp' && (
@@ -1051,37 +1197,102 @@ export default function ClinicOperations({
       )}
 
       {section === 'clinic' && (
-        <Panel title="Dados da clínica" subtitle="Identificação oficial exibida no papel timbrado e documentos" icon={Building2}>
-          <div className="max-w-xl space-y-4">
-            <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
-              Nome da clínica
-              <input
-                value={clinicName}
-                onChange={(e) => {
-                  setClinicName(e.target.value);
-                  persist(templates, e.target.value);
-                }}
-                className="mt-1 w-full rounded-lg border border-[var(--border-control)] px-3 py-2 text-sm outline-none focus:border-[#722637]"
-              />
-            </label>
-            <div className="rounded-xl bg-[#faf4f5] border border-[#eadce0] p-4 text-xs text-[var(--ink-secondary)] space-y-1.5">
-              <p className="font-bold text-[var(--ink-primary)]">Cadastro Oficial Aplicado no Papel Timbrado:</p>
-              <p><strong>Responsável Técnica:</strong> {CLINIC_INFO.dentistName} • {CLINIC_INFO.dentistCro}</p>
-              <p><strong>Endereço:</strong> {CLINIC_INFO.address}</p>
-              <p><strong>WhatsApp:</strong> {CLINIC_INFO.phone} • <strong>E-mail:</strong> {CLINIC_INFO.email} • <strong>Instagram:</strong> {CLINIC_INFO.instagram}</p>
+        <Panel title="Dados da clínica" subtitle="Identificação oficial salva no banco e aplicada no papel timbrado e documentos" icon={Building2}>
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (onSaveRemoteClinicProfile) {
+                await onSaveRemoteClinicProfile(clinicProfileForm);
+              } else {
+                await onSaveRemoteClinicName?.(clinicProfileForm.clinicName);
+              }
+              showNotice('Dados institucionais da clínica salvos no banco de dados.');
+            }}
+            className="max-w-3xl space-y-4"
+          >
+            <div className="grid gap-4 sm:grid-cols-2">
+              <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
+                Nome da clínica
+                <input
+                  required
+                  value={clinicProfileForm.clinicName}
+                  onChange={(e) => setClinicProfileForm((p) => ({ ...p, clinicName: e.target.value }))}
+                  className="mt-1 w-full rounded-lg border border-[var(--border-control)] px-3 py-2 text-sm outline-none focus:border-[#722637]"
+                />
+              </label>
+              <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
+                Subtítulo / Especialidade
+                <input
+                  value={clinicProfileForm.clinicSubtitle}
+                  onChange={(e) => setClinicProfileForm((p) => ({ ...p, clinicSubtitle: e.target.value }))}
+                  className="mt-1 w-full rounded-lg border border-[var(--border-control)] px-3 py-2 text-sm outline-none focus:border-[#722637]"
+                />
+              </label>
+              <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
+                Responsável Técnico(a)
+                <input
+                  value={clinicProfileForm.principalDentistName}
+                  onChange={(e) => setClinicProfileForm((p) => ({ ...p, principalDentistName: e.target.value }))}
+                  className="mt-1 w-full rounded-lg border border-[var(--border-control)] px-3 py-2 text-sm outline-none focus:border-[#722637]"
+                />
+              </label>
+              <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
+                Registro CRO
+                <input
+                  value={clinicProfileForm.principalDentistCro}
+                  onChange={(e) => setClinicProfileForm((p) => ({ ...p, principalDentistCro: e.target.value }))}
+                  className="mt-1 w-full rounded-lg border border-[var(--border-control)] px-3 py-2 text-sm outline-none focus:border-[#722637]"
+                />
+              </label>
+              <label className="block text-xs font-semibold text-[var(--ink-secondary)] sm:col-span-2">
+                Endereço completo
+                <input
+                  value={clinicProfileForm.clinicAddress}
+                  onChange={(e) => setClinicProfileForm((p) => ({ ...p, clinicAddress: e.target.value }))}
+                  className="mt-1 w-full rounded-lg border border-[var(--border-control)] px-3 py-2 text-sm outline-none focus:border-[#722637]"
+                />
+              </label>
+              <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
+                Cidade / UF
+                <input
+                  value={clinicProfileForm.clinicCityState}
+                  onChange={(e) => setClinicProfileForm((p) => ({ ...p, clinicCityState: e.target.value }))}
+                  className="mt-1 w-full rounded-lg border border-[var(--border-control)] px-3 py-2 text-sm outline-none focus:border-[#722637]"
+                />
+              </label>
+              <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
+                Telefone / WhatsApp
+                <input
+                  value={clinicProfileForm.clinicPhone}
+                  onChange={(e) => setClinicProfileForm((p) => ({ ...p, clinicPhone: e.target.value }))}
+                  className="mt-1 w-full rounded-lg border border-[var(--border-control)] px-3 py-2 text-sm outline-none focus:border-[#722637]"
+                />
+              </label>
+              <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
+                E-mail institucional
+                <input
+                  type="email"
+                  value={clinicProfileForm.clinicEmail}
+                  onChange={(e) => setClinicProfileForm((p) => ({ ...p, clinicEmail: e.target.value }))}
+                  className="mt-1 w-full rounded-lg border border-[var(--border-control)] px-3 py-2 text-sm outline-none focus:border-[#722637]"
+                />
+              </label>
+              <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
+                Instagram
+                <input
+                  value={clinicProfileForm.clinicInstagram}
+                  onChange={(e) => setClinicProfileForm((p) => ({ ...p, clinicInstagram: e.target.value }))}
+                  className="mt-1 w-full rounded-lg border border-[var(--border-control)] px-3 py-2 text-sm outline-none focus:border-[#722637]"
+                />
+              </label>
             </div>
             <button
-              type="button"
-              onClick={() => {
-                persist();
-                onSaveRemoteClinicName?.(clinicName);
-                showNotice('Configurações da clínica salvas.');
-              }}
+              type="submit"
               className="rounded-xl bg-[#722637] hover:bg-[#5a1d2b] px-4 py-2.5 text-sm font-semibold text-white cursor-pointer"
             >
-              Salvar configurações
+              Salvar Dados da Clínica
             </button>
-          </div>
+          </form>
         </Panel>
       )}
     </div>

@@ -18,8 +18,9 @@ export function buildLetterheadHtml({
   dateText = '',
   bodyHtml = '',
   plainText = '',
-  dentistName = CLINIC_INFO.dentistName,
-  dentistCro = CLINIC_INFO.croShort,
+  clinicProfile = null,
+  dentistName = '',
+  dentistCro = '',
   patientSignatureUrl = null,
   patientSignatureLabel = 'Assinatura do Paciente / Responsável',
   patientSignedAt = null,
@@ -27,6 +28,14 @@ export function buildLetterheadHtml({
   includeDentistSignatureSpace = true,
   includeDentistSignatureLine = false
 }) {
+  const resolvedClinicName = clinicProfile?.clinicName || CLINIC_INFO.name;
+  const resolvedAddress = clinicProfile?.clinicAddress || CLINIC_INFO.address;
+  const resolvedPhone = clinicProfile?.clinicPhone || CLINIC_INFO.phone;
+  const resolvedEmail = clinicProfile?.clinicEmail || CLINIC_INFO.email;
+  const resolvedInstagram = clinicProfile?.clinicInstagram || CLINIC_INFO.instagram;
+  const resolvedDentistName = dentistName || clinicProfile?.principalDentistName || CLINIC_INFO.dentistName;
+  const resolvedDentistCro = dentistCro || clinicProfile?.principalDentistCro || CLINIC_INFO.croShort;
+
   const formattedDate =
     dateText || new Date().toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric' });
 
@@ -43,8 +52,8 @@ export function buildLetterheadHtml({
     ? `<div class="dentist-stamp">
          ${includeDentistSignatureLine ? '<div class="sig-line sig-line-dentist"></div>' : ''}
          <div>Data: ${escapeHtml(formattedDate)}</div>
-         <div><strong>${escapeHtml(dentistName)}</strong></div>
-         <div>${escapeHtml(dentistCro)}</div>
+         <div><strong>${escapeHtml(resolvedDentistName)}</strong></div>
+         <div>${escapeHtml(resolvedDentistCro)}</div>
        </div>`
     : '';
 
@@ -62,8 +71,8 @@ export function buildLetterheadHtml({
       ? `<div class="dentist-block">
            ${includeDentistSignatureLine ? '<div class="sig-line sig-line-left"></div>' : ''}
            <div>Data: ${escapeHtml(formattedDate)}</div>
-           <div><strong>${escapeHtml(dentistName)}</strong></div>
-           <div>${escapeHtml(dentistCro)}</div>
+           <div><strong>${escapeHtml(resolvedDentistName)}</strong></div>
+           <div>${escapeHtml(resolvedDentistCro)}</div>
          </div>`
       : '';
 
@@ -71,7 +80,7 @@ export function buildLetterheadHtml({
 <html lang="pt-BR">
 <head>
   <meta charset="utf-8" />
-  <title>${escapeHtml(documentTitle || 'DOCUMENTO')} — ${escapeHtml(CLINIC_INFO.name)}</title>
+  <title>${escapeHtml(documentTitle || 'DOCUMENTO')} — ${escapeHtml(resolvedClinicName)}</title>
   <style>
     @page {
       size: A4 portrait;
@@ -323,19 +332,19 @@ export function buildLetterheadHtml({
     <footer class="letterhead-footer">
       <div class="footer-item">
         <span class="footer-icon icon-dark">📍</span>
-        <span>${escapeHtml(CLINIC_INFO.address)}</span>
+        <span>${escapeHtml(resolvedAddress)}</span>
       </div>
       <div class="footer-item">
         <span class="footer-icon icon-whats">✆</span>
-        <span>${escapeHtml(CLINIC_INFO.phone)}</span>
+        <span>${escapeHtml(resolvedPhone)}</span>
       </div>
       <div class="footer-item">
         <span class="footer-icon icon-dark">✉</span>
-        <span>${escapeHtml(CLINIC_INFO.email)}</span>
+        <span>${escapeHtml(resolvedEmail)}</span>
       </div>
       <div class="footer-item">
         <span class="footer-icon icon-ig">◎</span>
-        <span>${escapeHtml(CLINIC_INFO.instagram)}</span>
+        <span>${escapeHtml(resolvedInstagram)}</span>
       </div>
     </footer>
   </div>

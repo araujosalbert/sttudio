@@ -6,6 +6,7 @@ import { createServer as createViteServer } from 'vite';
 import {
   authenticateByAccessCode,
   executeOp,
+  listAuditLogs,
   loadWorkspace,
   markAccessCodeUsed,
 } from './src/db/workspace.ts';
@@ -24,6 +25,7 @@ const __dirname = path.dirname(__filename);
 
 const OP_REQUIRED_MODULE: Record<string, string> = {
   saveWorkspaceClinicInfo: 'operations',
+  saveClinicProfile: 'operations',
   saveWorkspaceLgpd: 'lgpd',
   createDentist: 'commissions',
   updateDentist: 'commissions',
@@ -35,29 +37,43 @@ const OP_REQUIRED_MODULE: Record<string, string> = {
   deleteUser: 'users',
   createProcedure: 'prices',
   updateProcedure: 'prices',
+  deleteProcedure: 'prices',
   createPatient: 'patients',
+  updatePatient: 'patients',
+  deletePatient: 'patients',
   updatePatientOdontogram: 'patients',
   updatePatientCustomPrices: 'patients',
   updatePatientAnamnesis: 'patients',
   updatePatientLastVisit: 'patients',
   createEvolution: 'patients',
+  updateEvolution: 'patients',
+  deleteEvolution: 'patients',
   updateEvolutionSignature: 'patients',
   createBudget: 'patients',
+  updateBudget: 'patients',
+  deleteBudget: 'patients',
   updateBudgetStatus: 'patients',
   updateBudgetSignature: 'patients',
   createAttachment: 'patients',
+  deleteAttachment: 'patients',
   createAppointment: 'agenda',
+  updateAppointment: 'agenda',
   updateAppointmentStatus: 'agenda',
   updateAppointmentTime: 'agenda',
+  deleteAppointment: 'agenda',
   createTransaction: 'finance',
   createTransactionsBatch: 'finance',
+  updateTransaction: 'finance',
   updateTransactionStatus: 'finance',
+  deleteTransaction: 'finance',
   createFixedCost: 'finance',
   updateFixedCostAmount: 'finance',
   deleteFixedCost: 'finance',
   createPaidCommission: 'commissions',
   saveDocumentTemplate: 'operations',
   deleteDocumentTemplate: 'operations',
+  createIssuedDocument: 'operations',
+  deleteIssuedDocument: 'operations',
 };
 
 async function startServer() {
@@ -136,6 +152,22 @@ async function startServer() {
     }
   });
 
+  app.get('/api/audit-logs', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const allowedModules = req.operator?.modules || [];
+      if (!allowedModules.includes('lgpd')) {
+        res.status(403).json({ error: 'Seu código de acesso não tem permissão para consultar a auditoria.' });
+        return;
+      }
+      const logs = await listAuditLogs(200);
+      res.json({ auditLogs: logs });
+    } catch (error) {
+      console.error('Audit logs load error:', error);
+      const message = error instanceof Error ? error.message : 'Erro ao carregar auditoria.';
+      res.status(500).json({ error: message });
+    }
+  });
+
   app.post('/api/op', requireAuth, async (req: AuthRequest, res) => {
     try {
       const op = req.body?.op;
@@ -157,7 +189,7 @@ async function startServer() {
         }
       }
 
-      await executeOp(op);
+      await executeOp(op, req.operator);
       res.json({ ok: true });
     } catch (error) {
       console.error('Operation error:', error);
@@ -180,7 +212,7 @@ async function startServer() {
 
   if (process.env['NODE_ENV'] !== 'production') {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa',
     });
     app.use(vite.middlewares);

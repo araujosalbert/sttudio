@@ -42,7 +42,16 @@ export const users = pgTable('users', {
 export const clinics = pgTable('clinics', {
   id: text('id').primaryKey(),
   clinicName: text('clinic_name').notNull().default('Sttudio Sorriso'),
+  clinicSubtitle: text('clinic_subtitle').notNull().default('Odontologia Especializada'),
   clinicEmail: text('clinic_email').notNull().default('sttudiosorriso@gmail.com'),
+  clinicPhone: text('clinic_phone').notNull().default('(11) 91716-7731'),
+  clinicAddress: text('clinic_address')
+    .notNull()
+    .default('R. Dr. Zuquim, 449 - Sala 09 · Santana · São Paulo - SP'),
+  clinicCityState: text('clinic_city_state').notNull().default('São Paulo - SP'),
+  clinicInstagram: text('clinic_instagram').notNull().default('@sttudiosorriso'),
+  principalDentistName: text('principal_dentist_name').notNull().default('Dra. Paloma Sousa Barreto'),
+  principalDentistCro: text('principal_dentist_cro').notNull().default('CROSP 123614'),
   ownerUid: text('owner_uid').references(() => users.uid, { onDelete: 'set null' }),
   lgpdAcceptance: jsonb('lgpd_acceptance')
     .$type<LgpdAcceptance>()
@@ -329,6 +338,56 @@ export const documentTemplates = pgTable(
   (table) => [index('idx_document_templates_clinic').on(table.clinicId)]
 );
 
+// 15. Issued Documents History (Receipts, Certificates, Terms)
+export const issuedDocuments = pgTable(
+  'issued_documents',
+  {
+    id: text('id').primaryKey(),
+    clinicId: text('clinic_id')
+      .notNull()
+      .default('sttudio')
+      .references(() => clinics.id, { onDelete: 'cascade' }),
+    patientId: text('patient_id').notNull().default(''),
+    patientName: text('patient_name').notNull(),
+    patientCpf: text('patient_cpf').notNull().default(''),
+    category: text('category').notNull().default('Documento'),
+    docTitle: text('doc_title').notNull(),
+    dentistName: text('dentist_name').notNull().default(''),
+    dentistCro: text('dentist_cro').notNull().default(''),
+    bodyHtml: text('body_html').notNull().default(''),
+    plainText: text('plain_text').notNull().default(''),
+    includePatientSig: boolean('include_patient_sig').notNull().default(false),
+    includeDentistLine: boolean('include_dentist_line').notNull().default(true),
+    issuedByUserId: text('issued_by_user_id').notNull().default(''),
+    issuedByName: text('issued_by_name').notNull().default(''),
+    issuedAt: text('issued_at').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index('idx_issued_documents_clinic').on(table.clinicId)]
+);
+
+// 16. Access-Code Audit Logs
+export const auditLogs = pgTable(
+  'audit_logs',
+  {
+    id: text('id').primaryKey(),
+    clinicId: text('clinic_id')
+      .notNull()
+      .default('sttudio')
+      .references(() => clinics.id, { onDelete: 'cascade' }),
+    userId: text('user_id').notNull().default(''),
+    userName: text('user_name').notNull().default(''),
+    userRole: text('user_role').notNull().default(''),
+    action: text('action').notNull(),
+    module: text('module').notNull(),
+    targetId: text('target_id').notNull().default(''),
+    summary: text('summary').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index('idx_audit_logs_clinic_created').on(table.clinicId, table.createdAt)]
+);
+
 // Drizzle Relations
 export const usersRelations = relations(users, ({ many }) => ({
   ownedClinics: many(clinics),
@@ -348,6 +407,8 @@ export const clinicsRelations = relations(clinics, ({ one, many }) => ({
   fixedCosts: many(fixedCosts),
   paidCommissions: many(paidCommissions),
   documentTemplates: many(documentTemplates),
+  issuedDocuments: many(issuedDocuments),
+  auditLogs: many(auditLogs),
 }));
 
 export const patientsRelations = relations(patients, ({ one, many }) => ({
