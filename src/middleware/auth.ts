@@ -5,6 +5,7 @@ export interface OperatorSessionPayload {
   sessionId: string;
   userId: string;
   name: string;
+  email: string;
   role: string;
   modules: string[];
   exp: number;
@@ -120,7 +121,7 @@ export const requireAuth = async (
 ): Promise<void> => {
   const { token, source } = extractSessionDetails(req);
   if (!token) {
-    res.status(401).json({ error: 'Acesso não autorizado. Informe seu código de acesso.' });
+    res.status(401).json({ error: 'Acesso não autorizado. Faça login com seu e-mail e senha.' });
     return;
   }
 
@@ -134,7 +135,7 @@ export const requireAuth = async (
   try {
     const session = await validateSessionToken(token);
     if (!session) {
-      res.status(401).json({ error: 'Sessão expirada ou código bloqueado. Informe seu código de acesso.' });
+      res.status(401).json({ error: 'Sessão expirada ou usuário bloqueado. Faça login novamente.' });
       return;
     }
     req.operator = session;

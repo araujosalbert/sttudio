@@ -86,11 +86,11 @@ export async function checkAuthSession() {
   }
 }
 
-export async function loginWithAccessCode(accessCode) {
+export async function loginWithEmailPassword(email, password) {
   const data = await apiRequest(
     'POST',
-    '/api/auth/access-code',
-    { accessCode },
+    '/api/auth/login',
+    { email, password },
     { skipAuth: true, retries: 2 }
   );
   if (data?.sessionToken) {

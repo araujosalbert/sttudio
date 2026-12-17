@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { and, desc, eq, gt, lt } from 'drizzle-orm';
+import { and, desc, eq, gt, lt, ne, sql } from 'drizzle-orm';
 import { db } from './index.ts';
 import {
   appointments,
@@ -29,28 +29,27 @@ export interface ClinicActor {
   role?: string;
 }
 
-const DEFAULT_BUILT_IN_USERS = [
-  {
-    id: 'usr-admin',
-    clinicId: CLINIC_ID,
-    name: 'Administrador',
-    email: '',
-    code: '6945',
-    role: 'Administrador Geral',
-    modules: ['dashboard', 'agenda', 'patients', 'prices', 'finance', 'commissions', 'operations', 'users', 'lgpd'],
-    active: true,
-  },
-  {
-    id: 'usr-1',
-    clinicId: CLINIC_ID,
-    name: 'Dra. Paloma Sousa Barreto',
-    email: CLINIC_OWNER_EMAIL,
-    code: '5665',
-    role: 'Administrador',
-    modules: ['dashboard', 'agenda', 'patients', 'prices', 'finance', 'commissions', 'operations', 'users', 'lgpd'],
-    active: true,
-  },
-];
+export function hashPassword(rawPassword: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(rawPassword, salt, 64).toString('hex');
+  return `scrypt$${salt}$${derived}`;
+}
+
+export function verifyPassword(rawPassword: string, storedHash: string): boolean {
+  if (!storedHash || !storedHash.startsWith('scrypt$')) return false;
+  const parts = storedHash.split('$');
+  if (parts.length !== 3) return false;
+  const [, salt, hashHex] = parts;
+  if (!salt || !hashHex) return false;
+  try {
+    const derived = crypto.scryptSync(rawPassword, salt, 64);
+    const expected = Buffer.from(hashHex, 'hex');
+    if (derived.length !== expected.length) return false;
+    return crypto.timingSafeEqual(derived, expected);
+  } catch {
+    return false;
+  }
+}
 
 const mapClinicProfileFromDb = (row?: typeof clinics.$inferSelect | null) => ({
   clinicName: row?.clinicName || 'Sttudio Sorriso',
@@ -77,7 +76,7 @@ const mapUserFromDb = (row: typeof clinicUsers.$inferSelect) => ({
   id: row.id,
   name: row.name,
   email: row.email || '',
-  code: row.code || '',
+  hasPassword: Boolean(row.passwordHash),
   role: row.role || 'Operador',
   modules: Array.isArray(row.modules) && row.modules.length > 0 ? row.modules : ['dashboard'],
   active: row.active !== false,
@@ -88,8 +87,9 @@ const mapAccessCodeFromDb = (row: typeof clinicUsers.$inferSelect) => ({
   id: `ac-${row.id}`,
   userId: row.id,
   userName: row.name,
+  email: row.email || '',
   role: row.role || 'Operador',
-  code: row.code || '',
+  hasPassword: Boolean(row.passwordHash),
   modules: Array.isArray(row.modules) && row.modules.length > 0 ? row.modules : ['dashboard'],
   active: row.active !== false,
   lastUsedAt: row.lastUsedAt ? row.lastUsedAt.toISOString() : null,
@@ -285,29 +285,31 @@ async function ensureClinicBootstrap(defaults: Record<string, any> = {}) {
     .where(eq(clinicUsers.clinicId, CLINIC_ID));
 
   if (existingUsers.length === 0) {
-    const seedUsers =
-      Array.isArray(defaults.users) && defaults.users.length > 0
-        ? defaults.users.map((u: any) => ({
-            id: String(u.id),
-            clinicId: CLINIC_ID,
-            name: String(u.name || 'Usuário'),
-            email: String(u.email || ''),
-            code: String(u.code || ''),
-            role: String(u.role || 'Operador'),
-            modules: Array.isArray(u.modules) && u.modules.length > 0 ? u.modules : ['dashboard'],
-            active: u.active !== false,
-          }))
-        : DEFAULT_BUILT_IN_USERS;
-
-    for (const u of seedUsers) {
-      await db.insert(clinicUsers).values(u).onConflictDoNothing({ target: clinicUsers.id });
-    }
+    const initialPassword = (process.env['INITIAL_ADMIN_PASSWORD'] || '').trim();
+    const initialHash = initialPassword ? hashPassword(initialPassword) : '';
+    await db
+      .insert(clinicUsers)
+      .values({
+        id: 'usr-1',
+        clinicId: CLINIC_ID,
+        name: 'Dra. Paloma Sousa Barreto',
+        email: CLINIC_OWNER_EMAIL,
+        code: '',
+        passwordHash: initialHash,
+        role: 'Administrador',
+        modules: ['dashboard', 'agenda', 'patients', 'prices', 'finance', 'commissions', 'operations', 'users', 'lgpd'],
+        active: true,
+      })
+      .onConflictDoNothing({ target: clinicUsers.id });
   }
 }
 
-export async function authenticateByAccessCode(rawCode: string) {
-  const cleanCode = String(rawCode || '').trim();
-  if (!cleanCode) return { ok: false as const, reason: 'EMPTY' };
+export async function authenticateByEmailPassword(rawEmail: string, rawPassword: string) {
+  const cleanEmail = String(rawEmail || '').trim().toLowerCase();
+  const cleanPassword = String(rawPassword || '');
+  if (!cleanEmail || !cleanPassword) {
+    return { ok: false as const, reason: 'EMPTY' };
+  }
 
   const attemptAuth = async () => {
     await ensureClinicBootstrap();
@@ -315,12 +317,17 @@ export async function authenticateByAccessCode(rawCode: string) {
     const matched = await db
       .select()
       .from(clinicUsers)
-      .where(and(eq(clinicUsers.clinicId, CLINIC_ID), eq(clinicUsers.code, cleanCode)))
+      .where(
+        and(
+          eq(clinicUsers.clinicId, CLINIC_ID),
+          sql`lower(trim(${clinicUsers.email})) = ${cleanEmail}`
+        )
+      )
       .limit(1);
 
     const userRow = matched[0];
-    if (!userRow) {
-      return { ok: false as const, reason: 'NOT_FOUND' };
+    if (!userRow || !verifyPassword(cleanPassword, userRow.passwordHash)) {
+      return { ok: false as const, reason: 'INVALID_CREDENTIALS' };
     }
     if (userRow.active === false) {
       await recordAuditLog({
@@ -330,7 +337,7 @@ export async function authenticateByAccessCode(rawCode: string) {
         action: 'LOGIN_BLOCKED',
         module: 'auth',
         targetId: userRow.id,
-        summary: `Tentativa de acesso bloqueada para ${userRow.name}`,
+        summary: `Tentativa de acesso bloqueada para ${userRow.email || userRow.name}`,
       });
       return { ok: false as const, reason: 'BLOCKED' };
     }
@@ -347,7 +354,7 @@ export async function authenticateByAccessCode(rawCode: string) {
       action: 'LOGIN',
       module: 'auth',
       targetId: userRow.id,
-      summary: `Acesso autorizado por código pessoal (${userRow.name})`,
+      summary: `Acesso autorizado por e-mail e senha (${userRow.email})`,
     });
 
     return {
@@ -355,6 +362,7 @@ export async function authenticateByAccessCode(rawCode: string) {
       operator: {
         id: userRow.id,
         name: userRow.name,
+        email: userRow.email || '',
         role: userRow.role || 'Operador',
         modules:
           Array.isArray(userRow.modules) && userRow.modules.length > 0
@@ -367,13 +375,13 @@ export async function authenticateByAccessCode(rawCode: string) {
   try {
     return await attemptAuth();
   } catch (firstError) {
-    console.warn('Access code authentication first attempt failed, retrying once:', firstError);
+    console.warn('Email/password authentication first attempt failed, retrying once:', firstError);
     try {
       await new Promise((resolve) => setTimeout(resolve, 250));
       return await attemptAuth();
     } catch (error) {
-      console.error('Access code authentication query failed:', error);
-      throw new Error('Falha ao validar código de acesso no banco.', { cause: error });
+      console.error('Email/password authentication query failed:', error);
+      throw new Error('Falha ao validar credenciais no banco de dados.', { cause: error });
     }
   }
 }
@@ -390,6 +398,7 @@ export async function getActiveOperatorById(userId: string) {
     return {
       id: row.id,
       name: row.name,
+      email: row.email || '',
       role: row.role || 'Operador',
       modules:
         Array.isArray(row.modules) && row.modules.length > 0
@@ -444,6 +453,7 @@ export async function validateSessionToken(rawToken: string) {
       expiresAt: clinicSessions.expiresAt,
       userId: clinicUsers.id,
       name: clinicUsers.name,
+      email: clinicUsers.email,
       role: clinicUsers.role,
       modules: clinicUsers.modules,
       active: clinicUsers.active,
@@ -473,6 +483,7 @@ export async function validateSessionToken(rawToken: string) {
     sessionId: row.sessionId,
     userId: row.userId,
     name: row.name,
+    email: row.email || '',
     role: row.role || 'Operador',
     modules:
       Array.isArray(row.modules) && row.modules.length > 0
@@ -691,11 +702,11 @@ function buildOpAuditInfo(type: string, a: any[]): { action: string; module: str
     case 'createUser':
     case 'saveUser':
     case 'saveAccessCode':
-      return { action: 'SAVE', module: 'users', targetId: String(a[0]?.userId || a[0]?.id || ''), summary: `Código de acesso configurado para ${String(a[0]?.userName || a[0]?.name || '')}` };
+      return { action: 'SAVE', module: 'users', targetId: String(a[0]?.userId || a[0]?.id || ''), summary: `Credenciais configuradas para ${String(a[0]?.userName || a[0]?.name || '')} (${String(a[0]?.email || '')})` };
     case 'toggleAccessCodeActive':
-      return { action: 'UPDATE', module: 'users', targetId: String(a[0] || ''), summary: `Código de acesso ${a[1] ? 'reativado' : 'bloqueado'} (${String(a[0] || '')})` };
+      return { action: 'UPDATE', module: 'users', targetId: String(a[0] || ''), summary: `Acesso ${a[1] ? 'reativado' : 'bloqueado'} (${String(a[0] || '')})` };
     case 'deleteUser':
-      return { action: 'DELETE', module: 'users', targetId: String(a[0] || ''), summary: `Usuário / código de acesso excluído (${String(a[0] || '')})` };
+      return { action: 'DELETE', module: 'users', targetId: String(a[0] || ''), summary: `Usuário excluído (${String(a[0] || '')})` };
     case 'createProcedure':
       return { action: 'CREATE', module: 'prices', targetId: String(a[0]?.id || ''), summary: `Procedimento adicionado: ${String(a[0]?.name || '')}` };
     case 'updateProcedure':
@@ -862,16 +873,62 @@ export async function executeOp(
       case 'saveUser':
       case 'saveAccessCode': {
         const u = a[0] || {};
-        const id = String(u.userId || u.id);
+        const id = String(u.userId || u.id || '');
+        if (!id) throw new Error('Identificador de usuário inválido.');
+
+        const existingRows = await db
+          .select()
+          .from(clinicUsers)
+          .where(and(eq(clinicUsers.id, id), eq(clinicUsers.clinicId, CLINIC_ID)))
+          .limit(1);
+        const existingUser = existingRows[0];
+
+        const cleanEmail = String(u.email ?? existingUser?.email ?? '')
+          .trim()
+          .toLowerCase();
+        if (!cleanEmail) {
+          throw new Error('Informe o e-mail de acesso do usuário.');
+        }
+
+        const duplicateEmailRows = await db
+          .select({ id: clinicUsers.id })
+          .from(clinicUsers)
+          .where(
+            and(
+              eq(clinicUsers.clinicId, CLINIC_ID),
+              sql`lower(trim(${clinicUsers.email})) = ${cleanEmail}`,
+              ne(clinicUsers.id, id)
+            )
+          )
+          .limit(1);
+        if (duplicateEmailRows.length > 0) {
+          throw new Error('Este e-mail já está cadastrado para outro usuário.');
+        }
+
+        const rawPassword = String(u.password ?? u.code ?? '').trim();
+        let nextPasswordHash = existingUser?.passwordHash || '';
+        if (rawPassword) {
+          if (rawPassword.length < 4) {
+            throw new Error('A senha deve ter pelo menos 4 caracteres.');
+          }
+          nextPasswordHash = hashPassword(rawPassword);
+        } else if (!existingUser || !nextPasswordHash) {
+          throw new Error('Informe uma senha de acesso para o usuário.');
+        }
+
         const values = {
           id,
           clinicId: CLINIC_ID,
-          name: String(u.userName || u.name || 'Usuário'),
-          email: String(u.email || ''),
-          code: String(u.code || ''),
-          role: String(u.role || 'Operador'),
-          modules: Array.isArray(u.modules) && u.modules.length > 0 ? u.modules : ['dashboard'],
-          active: u.active !== false,
+          name: String(u.userName || u.name || existingUser?.name || 'Usuário').trim(),
+          email: cleanEmail,
+          code: '',
+          passwordHash: nextPasswordHash,
+          role: String(u.role || existingUser?.role || 'Operador'),
+          modules:
+            Array.isArray(u.modules) && u.modules.length > 0
+              ? u.modules
+              : existingUser?.modules || ['dashboard'],
+          active: u.active !== undefined ? u.active !== false : existingUser?.active !== false,
           updatedAt: new Date(),
         };
         await db
@@ -881,18 +938,31 @@ export async function executeOp(
         break;
       }
 
-      case 'toggleAccessCodeActive':
+      case 'toggleAccessCodeActive': {
+        const targetId = String(a[0]);
+        const nextActive = Boolean(a[1]);
         await db
           .update(clinicUsers)
-          .set({ active: Boolean(a[1]), updatedAt: new Date() })
-          .where(and(eq(clinicUsers.id, String(a[0])), eq(clinicUsers.clinicId, CLINIC_ID)));
+          .set({ active: nextActive, updatedAt: new Date() })
+          .where(and(eq(clinicUsers.id, targetId), eq(clinicUsers.clinicId, CLINIC_ID)));
+        if (!nextActive) {
+          await db
+            .delete(clinicSessions)
+            .where(and(eq(clinicSessions.clinicId, CLINIC_ID), eq(clinicSessions.userId, targetId)));
+        }
         break;
+      }
 
-      case 'deleteUser':
+      case 'deleteUser': {
+        const targetId = String(a[0]);
+        await db
+          .delete(clinicSessions)
+          .where(and(eq(clinicSessions.clinicId, CLINIC_ID), eq(clinicSessions.userId, targetId)));
         await db
           .delete(clinicUsers)
-          .where(and(eq(clinicUsers.id, String(a[0])), eq(clinicUsers.clinicId, CLINIC_ID)));
+          .where(and(eq(clinicUsers.id, targetId), eq(clinicUsers.clinicId, CLINIC_ID)));
         break;
+      }
 
       case 'createProcedure': {
         const p = a[0] || {};

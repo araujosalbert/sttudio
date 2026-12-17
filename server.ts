@@ -6,7 +6,7 @@ import { sql } from 'drizzle-orm';
 import { createServer as createViteServer } from 'vite';
 import { db } from './src/db/index.ts';
 import {
-  authenticateByAccessCode,
+  authenticateByEmailPassword,
   createOperatorSession,
   executeOp,
   listAuditLogs,
@@ -94,33 +94,28 @@ async function startServer() {
     }
   });
 
-  // Recreated Access-Code Entry Handler (PostgreSQL clinic_users + persistent clinic_sessions)
-  const handleAccessCodeEntry = async (req: Request, res: Response) => {
+  // Email & password login (PostgreSQL clinic_users + persistent clinic_sessions)
+  const handleEmailPasswordLogin = async (req: Request, res: Response) => {
     try {
-      const rawInput =
-        typeof req.body?.accessCode === 'string'
-          ? req.body.accessCode
-          : typeof req.body?.code === 'string'
-            ? req.body.code
-            : '';
-      const cleanCode = rawInput.trim();
-      if (!cleanCode) {
-        res.status(400).json({ ok: false, error: 'Informe seu código de acesso pessoal.' });
+      const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+      const password = typeof req.body?.password === 'string' ? req.body.password : '';
+      if (!email || !password) {
+        res.status(400).json({ ok: false, error: 'Informe seu e-mail e sua senha de acesso.' });
         return;
       }
 
-      const authResult = await authenticateByAccessCode(cleanCode);
+      const authResult = await authenticateByEmailPassword(email, password);
       if (!authResult.ok) {
         if (authResult.reason === 'BLOCKED') {
           res.status(403).json({
             ok: false,
-            error: 'Este código de acesso está bloqueado pelo administrador.',
+            error: 'Este usuário está bloqueado pelo administrador.',
           });
           return;
         }
         res.status(401).json({
           ok: false,
-          error: 'Código de acesso não reconhecido. Verifique e tente novamente.',
+          error: 'E-mail ou senha incorretos. Verifique e tente novamente.',
         });
         return;
       }
@@ -133,21 +128,21 @@ async function startServer() {
         operator: {
           id: authResult.operator.id,
           name: authResult.operator.name,
+          email: authResult.operator.email,
           role: authResult.operator.role,
           modules: authResult.operator.modules,
         },
         sessionToken,
       });
     } catch (error) {
-      console.error('Access-code login error:', error);
+      console.error('Email/password login error:', error);
       const message =
-        error instanceof Error ? error.message : 'Erro interno ao validar código de acesso.';
+        error instanceof Error ? error.message : 'Erro interno ao validar credenciais.';
       res.status(500).json({ ok: false, error: message });
     }
   };
 
-  app.post('/api/auth/access-code', handleAccessCodeEntry);
-  app.post('/api/auth/login', handleAccessCodeEntry);
+  app.post('/api/auth/login', handleEmailPasswordLogin);
 
   const handleSessionCheck = async (req: Request, res: Response) => {
     try {
@@ -161,6 +156,7 @@ async function startServer() {
         operator: {
           id: session.userId,
           name: session.name,
+          email: session.email,
           role: session.role,
           modules: session.modules,
         },
@@ -206,7 +202,7 @@ async function startServer() {
       const allowedModules = req.operator?.modules || [];
       if (!allowedModules.includes('lgpd')) {
         res.status(403).json({
-          error: 'Seu código de acesso não tem permissão para consultar a auditoria.',
+          error: 'Seu usuário não tem permissão para consultar a auditoria.',
         });
         return;
       }
@@ -235,7 +231,7 @@ async function startServer() {
           op.type === 'createTransaction' && allowedModules.includes('commissions');
         if (!isBudgetIncome && !isCommissionExpense) {
           res.status(403).json({
-            error: 'Seu código de acesso não tem permissão para esta operação.',
+            error: 'Seu usuário não tem permissão para esta operação.',
           });
           return;
         }

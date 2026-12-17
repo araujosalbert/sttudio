@@ -81,7 +81,7 @@ export const dentists = pgTable(
   (table) => [index('idx_dentists_clinic').on(table.clinicId)]
 );
 
-// 4. Clinic Operators & Access PINs
+// 4. Clinic Operators & Credentials
 export const clinicUsers = pgTable(
   'clinic_users',
   {
@@ -93,6 +93,7 @@ export const clinicUsers = pgTable(
     name: text('name').notNull(),
     email: text('email').notNull().default(''),
     code: text('code').notNull().default(''),
+    passwordHash: text('password_hash').notNull().default(''),
     role: text('role').notNull().default('Operador'),
     modules: jsonb('modules').$type<string[]>().notNull().default(['dashboard']),
     active: boolean('active').notNull().default(true),
@@ -100,7 +101,10 @@ export const clinicUsers = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
-  (table) => [index('idx_clinic_users_clinic_code').on(table.clinicId, table.code)]
+  (table) => [
+    index('idx_clinic_users_clinic_code').on(table.clinicId, table.code),
+    index('idx_clinic_users_clinic_email').on(table.clinicId, table.email),
+  ]
 );
 
 // 5. Procedures & Pricing Catalog

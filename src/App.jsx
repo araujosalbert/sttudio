@@ -9,7 +9,7 @@ import {
   checkAuthSession,
   fetchAuditLogs,
   loadOrInitClinicWorkspace,
-  loginWithAccessCode,
+  loginWithEmailPassword,
   logoutSession,
   executeDbOp
 } from './lib/api';
@@ -56,6 +56,7 @@ import {
   Lock,
   LogOut,
   Key,
+  Mail,
   EyeOff,
   ArrowRight,
   RefreshCw
@@ -104,52 +105,19 @@ const ALL_MODULE_IDS = [
 
 const DEFAULT_USERS_LIST = [
   {
-    id: 'usr-admin',
-    name: 'Administrador',
-    email: '',
-    code: '6945',
-    role: 'Administrador Geral',
-    modules: ALL_MODULE_IDS
-  },
-  {
     id: 'usr-1',
     name: CLINIC_INFO.dentistName,
     email: CLINIC_INFO.email,
-    code: '5665',
+    hasPassword: true,
     role: 'Administrador',
     modules: ALL_MODULE_IDS
-  },
-  {
-    id: 'usr-2',
-    name: 'Dr. Rodrigo',
-    email: 'rodrigo@sttudiosorriso.com',
-    code: '',
-    role: 'Dentista / Médico',
-    modules: ['dashboard', 'agenda', 'patients', 'prices']
-  },
-  {
-    id: 'usr-3',
-    name: 'Recepção',
-    email: 'recepcao@sttudiosorriso.com',
-    code: '',
-    role: 'Recepcionista',
-    modules: ['dashboard', 'agenda', 'patients']
   }
 ];
 
 const ensureBuiltInUsers = (list) => {
   const source = Array.isArray(list) ? list : [];
-  const normalized = source.map((u) => {
-    if (u.id === 'usr-1' && (u.code === undefined || u.code === null)) {
-      return { ...u, code: '5665' };
-    }
-    return u;
-  });
-  const hasAdmin = normalized.some((u) => u.id === 'usr-admin');
-  if (!hasAdmin) {
-    return [DEFAULT_USERS_LIST[0], ...normalized];
-  }
-  return normalized;
+  if (source.length === 0) return DEFAULT_USERS_LIST;
+  return source;
 };
 
 const DEFAULT_PROCEDURES = [
@@ -301,9 +269,10 @@ const getNextMonthKeys = (count, startMonth = '2027-01') => {
 export default function App() {
   const [authenticatedUser, setAuthenticatedUser] = useState(null);
   const [authChecking, setAuthChecking] = useState(true);
-  const [pinInput, setPinInput] = useState('');
-  const [pinError, setPinError] = useState('');
-  const [showPin, setShowPin] = useState(false);
+  const [loginEmail, setLoginEmail] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
+  const [loginError, setLoginError] = useState('');
+  const [showLoginPassword, setShowLoginPassword] = useState(false);
 
   // Estado integralmente conectado ao PostgreSQL (Cloud SQL)
   const [clinicNameRemote, setClinicNameRemote] = useState(CLINIC_INFO.name);
@@ -345,38 +314,39 @@ export default function App() {
     };
   }, []);
 
-  const handlePinLogin = async (e) => {
+  const handleEmailLogin = async (e) => {
     e.preventDefault();
     if (isLoggingIn) return;
-    const clean = pinInput.trim();
-    if (!clean) {
-      setPinError('Digite sua senha ou código de acesso.');
+    const cleanEmail = loginEmail.trim().toLowerCase();
+    const cleanPassword = loginPassword;
+    if (!cleanEmail || !cleanPassword) {
+      setLoginError('Informe seu e-mail e sua senha de acesso.');
       return;
     }
 
-    setPinError('');
+    setLoginError('');
     setIsLoggingIn(true);
     try {
-      const serverOperator = await loginWithAccessCode(clean);
+      const serverOperator = await loginWithEmailPassword(cleanEmail, cleanPassword);
       if (serverOperator) {
         setAuthenticatedUser(serverOperator);
         triggerToast(`Acesso autorizado: ${serverOperator.name}`, 'success');
-        setPinInput('');
-        setPinError('');
+        setLoginPassword('');
+        setLoginError('');
         return;
       }
-      setPinError('Senha ou código de acesso não reconhecido.');
-      triggerToast('Senha ou código de acesso incorreto.', 'error');
+      setLoginError('E-mail ou senha incorretos.');
+      triggerToast('E-mail ou senha incorretos.', 'error');
     } catch (err) {
       if (err?.status === 403) {
-        setPinError('Este código de acesso está bloqueado pelo administrador.');
-        triggerToast('Código de acesso bloqueado pelo administrador.', 'error');
+        setLoginError('Este usuário está bloqueado pelo administrador.');
+        triggerToast('Usuário bloqueado pelo administrador.', 'error');
       } else if (err?.status === 401) {
-        setPinError('Senha ou código de acesso não reconhecido. Verifique e tente novamente.');
-        triggerToast('Senha ou código de acesso incorreto.', 'error');
+        setLoginError('E-mail ou senha incorretos. Verifique e tente novamente.');
+        triggerToast('E-mail ou senha incorretos.', 'error');
       } else {
-        setPinError(
-          err?.message || 'Não foi possível validar o código de acesso no banco de dados.'
+        setLoginError(
+          err?.message || 'Não foi possível validar suas credenciais no banco de dados.'
         );
         triggerToast(err?.message || 'Erro ao conectar ao servidor.', 'error');
       }
@@ -388,8 +358,8 @@ export default function App() {
   const handleLogout = () => {
     logoutSession();
     setAuthenticatedUser(null);
-    setPinInput('');
-    setPinError('');
+    setLoginPassword('');
+    setLoginError('');
     triggerToast('Sessão encerrada com segurança.', 'info');
   };
 
@@ -453,7 +423,8 @@ export default function App() {
   const [userModalError, setUserModalError] = useState('');
   const [newUserForm, setNewUserForm] = useState({
     name: '',
-    code: '',
+    email: '',
+    password: '',
     role: 'Dentista / Médico',
     modules: ['dashboard', 'agenda', 'patients']
   });
@@ -477,9 +448,15 @@ export default function App() {
   const handleCreateUser = (e) => {
     e.preventDefault();
     const cleanName = (newUserForm.name || '').trim();
+    const cleanEmail = (newUserForm.email || '').trim().toLowerCase();
     if (!cleanName) {
       setUserModalError('Preencha o nome completo do usuário.');
       triggerToast('Preencha o nome do usuário.', 'error');
+      return;
+    }
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      setUserModalError('Informe um e-mail válido para acesso.');
+      triggerToast('Informe um e-mail válido.', 'error');
       return;
     }
     if (!Array.isArray(newUserForm.modules) || newUserForm.modules.length === 0) {
@@ -488,50 +465,47 @@ export default function App() {
       return;
     }
 
-    const cleanCode = (newUserForm.code || '').trim();
-    if (!editingUserId && !cleanCode) {
-      setUserModalError('Defina uma senha ou código de acesso (mínimo de 4 caracteres).');
+    const cleanPassword = (newUserForm.password || '').trim();
+    if (!editingUserId && !cleanPassword) {
+      setUserModalError('Defina uma senha de acesso (mínimo de 4 caracteres).');
       triggerToast('Defina uma senha para o novo usuário.', 'error');
       return;
     }
-    if (cleanCode && cleanCode.length < 4) {
-      setUserModalError('A senha/código deve ter pelo menos 4 caracteres.');
+    if (cleanPassword && cleanPassword.length < 4) {
+      setUserModalError('A senha deve ter pelo menos 4 caracteres.');
       triggerToast('Senha muito curta (mínimo 4 caracteres).', 'error');
       return;
     }
-    if (cleanCode && cleanCode.length > 32) {
-      setUserModalError('A senha/código deve ter no máximo 32 caracteres.');
-      triggerToast('Senha muito longa (máximo 32 caracteres).', 'error');
+    if (cleanPassword && cleanPassword.length > 64) {
+      setUserModalError('A senha deve ter no máximo 64 caracteres.');
+      triggerToast('Senha muito longa (máximo 64 caracteres).', 'error');
+      return;
+    }
+
+    const duplicateEmail = users.find(
+      (u) => u.id !== editingUserId && (u.email || '').trim().toLowerCase() === cleanEmail
+    );
+    if (duplicateEmail) {
+      setUserModalError(`Este e-mail já está em uso por ${duplicateEmail.name}.`);
+      triggerToast('E-mail já cadastrado para outro usuário.', 'error');
       return;
     }
 
     const existingUser = editingUserId ? users.find((u) => u.id === editingUserId) : null;
-    const effectiveCode = editingUserId ? cleanCode || existingUser?.code || '' : cleanCode;
-
-    if (effectiveCode) {
-      const duplicate = users.find(
-        (u) => u.id !== editingUserId && (u.code || '').trim() === effectiveCode
-      );
-      if (duplicate) {
-        setUserModalError(`Esta senha/código já está em uso por ${duplicate.name}. Escolha outro.`);
-        triggerToast('Esta senha/código já pertence a outro usuário.', 'error');
-        return;
-      }
-    }
-
     setUserModalError('');
 
     if (editingUserId) {
-      const updatedUser = {
+      const updatedUserState = {
         ...existingUser,
         id: editingUserId,
         name: cleanName,
-        code: effectiveCode,
+        email: cleanEmail,
+        hasPassword: Boolean(cleanPassword || existingUser?.hasPassword),
         role: newUserForm.role,
         modules: newUserForm.modules
       };
       setUsers((prev) =>
-        prev.map((u) => (u.id === editingUserId ? { ...u, ...updatedUser } : u))
+        prev.map((u) => (u.id === editingUserId ? { ...u, ...updatedUserState } : u))
       );
       setAccessCodes((prev) => {
         const exists = prev.some((ac) => ac.userId === editingUserId);
@@ -541,61 +515,106 @@ export default function App() {
             ? {
                 ...ac,
                 userName: cleanName,
+                email: cleanEmail,
                 role: newUserForm.role,
-                code: effectiveCode,
+                hasPassword: Boolean(cleanPassword || existingUser?.hasPassword),
                 modules: newUserForm.modules
               }
             : ac
         );
       });
-      queueCloudOps([{ type: 'saveUser', label: 'Salvar usuário', args: [updatedUser] }]);
+      queueCloudOps([
+        {
+          type: 'saveUser',
+          label: 'Salvar usuário',
+          args: [
+            {
+              id: editingUserId,
+              name: cleanName,
+              email: cleanEmail,
+              ...(cleanPassword ? { password: cleanPassword } : {}),
+              role: newUserForm.role,
+              modules: newUserForm.modules
+            }
+          ]
+        }
+      ]);
       if (
         authenticatedUser &&
         (authenticatedUser.id === editingUserId ||
           (!authenticatedUser.id && authenticatedUser.name === existingUser?.name))
       ) {
-        const nextSessionUser = {
+        setAuthenticatedUser({
           ...authenticatedUser,
           id: editingUserId,
           name: cleanName,
+          email: cleanEmail,
           role: newUserForm.role,
-          code: effectiveCode || authenticatedUser.code,
           modules: newUserForm.modules
-        };
-        setAuthenticatedUser(nextSessionUser);
+        });
       }
       setEditingUserId(null);
       setShowNewUserModal(false);
       setShowUserModalCode(false);
-      setNewUserForm({ name: '', code: '', role: 'Dentista / Médico', modules: ['dashboard', 'agenda', 'patients'] });
-      triggerToast('Usuário, senha e permissões atualizados com sucesso!');
+      setNewUserForm({
+        name: '',
+        email: '',
+        password: '',
+        role: 'Dentista / Médico',
+        modules: ['dashboard', 'agenda', 'patients']
+      });
+      triggerToast('Usuário, credenciais e permissões atualizados com sucesso!');
     } else {
-      const created = {
-        id: `usr-${Date.now()}`,
+      const createdId = `usr-${Date.now()}`;
+      const createdState = {
+        id: createdId,
         name: cleanName,
-        code: cleanCode,
+        email: cleanEmail,
+        hasPassword: true,
         role: newUserForm.role,
         modules: newUserForm.modules
       };
-      setUsers((prev) => [...prev, created]);
+      setUsers((prev) => [...prev, createdState]);
       setAccessCodes((prev) => [
         ...prev,
         {
-          id: `ac-${created.id}`,
-          userId: created.id,
-          userName: created.name,
-          role: created.role,
-          code: created.code,
-          modules: created.modules,
+          id: `ac-${createdId}`,
+          userId: createdId,
+          userName: cleanName,
+          email: cleanEmail,
+          role: newUserForm.role,
+          hasPassword: true,
+          modules: newUserForm.modules,
           active: true,
           lastUsedAt: null
         }
       ]);
-      queueCloudOps([{ type: 'createUser', label: 'Criar usuário', args: [created] }]);
+      queueCloudOps([
+        {
+          type: 'createUser',
+          label: 'Criar usuário',
+          args: [
+            {
+              id: createdId,
+              name: cleanName,
+              email: cleanEmail,
+              password: cleanPassword,
+              role: newUserForm.role,
+              modules: newUserForm.modules
+            }
+          ]
+        }
+      ]);
       setShowNewUserModal(false);
       setShowUserModalCode(false);
-      setNewUserForm({ name: '', code: '', role: 'Dentista / Médico', modules: ['dashboard', 'agenda', 'patients'] });
-      triggerToast(`Usuário ${created.name} liberado para acesso!`);
+      setNewUserForm({
+        name: '',
+        email: '',
+        password: '',
+        role: 'Dentista / Médico',
+        modules: ['dashboard', 'agenda', 'patients']
+      });
+      triggerToast(`Usuário ${cleanName} (${cleanEmail}) liberado para acesso!`);
     }
   };
 
@@ -623,39 +642,39 @@ export default function App() {
       setPasswordModalError('Selecione o usuário que terá a senha alterada.');
       return;
     }
-    const nextCode = (passwordForm.newCode || '').trim();
-    const confirmCode = (passwordForm.confirmCode || '').trim();
-    if (nextCode.length < 4 || nextCode.length > 32) {
-      setPasswordModalError('A nova senha deve ter entre 4 e 32 caracteres.');
+    const nextPassword = (passwordForm.newCode || '').trim();
+    const confirmPassword = (passwordForm.confirmCode || '').trim();
+    if (nextPassword.length < 4 || nextPassword.length > 64) {
+      setPasswordModalError('A nova senha deve ter entre 4 e 64 caracteres.');
       return;
     }
-    if (nextCode !== confirmCode) {
+    if (nextPassword !== confirmPassword) {
       setPasswordModalError('A confirmação da senha não confere.');
       return;
     }
-    const duplicate = users.find(
-      (u) => u.id !== targetUser.id && (u.code || '').trim() === nextCode
-    );
-    if (duplicate) {
-      setPasswordModalError(`Esta senha já está sendo usada por ${duplicate.name}. Escolha outra.`);
-      return;
-    }
 
-    const updatedUser = { ...targetUser, code: nextCode };
-    setUsers((prev) => prev.map((u) => (u.id === targetUser.id ? updatedUser : u)));
+    setUsers((prev) =>
+      prev.map((u) => (u.id === targetUser.id ? { ...u, hasPassword: true } : u))
+    );
     setAccessCodes((prev) =>
-      prev.map((ac) => (ac.userId === targetUser.id ? { ...ac, code: nextCode } : ac))
+      prev.map((ac) => (ac.userId === targetUser.id ? { ...ac, hasPassword: true } : ac))
     );
-    queueCloudOps([{ type: 'saveUser', label: 'Alterar senha', args: [updatedUser] }]);
-
-    if (
-      authenticatedUser &&
-      (authenticatedUser.id === targetUser.id ||
-        (!authenticatedUser.id && authenticatedUser.name === targetUser.name))
-    ) {
-      const nextSessionUser = { ...authenticatedUser, id: targetUser.id, code: nextCode };
-      setAuthenticatedUser(nextSessionUser);
-    }
+    queueCloudOps([
+      {
+        type: 'saveUser',
+        label: 'Alterar senha',
+        args: [
+          {
+            id: targetUser.id,
+            name: targetUser.name,
+            email: targetUser.email,
+            password: nextPassword,
+            role: targetUser.role,
+            modules: targetUser.modules
+          }
+        ]
+      }
+    ]);
 
     setShowPasswordModal(false);
     setPasswordForm({ userId: '', newCode: '', confirmCode: '' });
@@ -664,8 +683,8 @@ export default function App() {
   };
 
   const handleToggleAccessCodeActive = (usr) => {
-    if (!usr || usr.id === 'usr-admin') {
-      triggerToast('O código do Administrador Geral não pode ser bloqueado.', 'error');
+    if (!usr || usr.id === 'usr-admin' || usr.id === 'usr-1') {
+      triggerToast('O acesso do Administrador principal não pode ser bloqueado.', 'error');
       return;
     }
     if (
@@ -673,7 +692,7 @@ export default function App() {
       (authenticatedUser.id === usr.id ||
         (!authenticatedUser.id && authenticatedUser.name === usr.name))
     ) {
-      triggerToast('Não é possível bloquear o código do operador conectado agora.', 'error');
+      triggerToast('Não é possível bloquear o usuário conectado agora.', 'error');
       return;
     }
     const existingCode = accessCodes.find((ac) => ac.userId === usr.id);
@@ -689,8 +708,9 @@ export default function App() {
           id: `ac-${usr.id}`,
           userId: usr.id,
           userName: usr.name,
+          email: usr.email || '',
           role: usr.role,
-          code: usr.code || '',
+          hasPassword: Boolean(usr.hasPassword),
           modules: usr.modules || ['dashboard'],
           active: nextActive,
           lastUsedAt: null
@@ -699,29 +719,23 @@ export default function App() {
     });
 
     queueCloudOps([
-      existingCode
-        ? {
-            type: 'toggleAccessCodeActive',
-            label: 'Alterar status do código de acesso',
-            args: [usr.id, nextActive]
-          }
-        : {
-            type: 'saveAccessCode',
-            label: 'Salvar código de acesso',
-            args: [{ ...usr, userId: usr.id, active: nextActive }]
-          }
+      {
+        type: 'toggleAccessCodeActive',
+        label: 'Alterar status de acesso do usuário',
+        args: [usr.id, nextActive]
+      }
     ]);
     triggerToast(
       nextActive
-        ? `Código de acesso de ${usr.name} reativado no banco.`
-        : `Código de acesso de ${usr.name} bloqueado no banco.`,
+        ? `Acesso de ${usr.name} reativado no banco.`
+        : `Acesso de ${usr.name} bloqueado no banco.`,
       'info'
     );
   };
 
   const handleDeleteUser = (userId) => {
     const target = users.find((u) => u.id === userId);
-    if (userId === 'usr-admin') {
+    if (userId === 'usr-admin' || userId === 'usr-1') {
       triggerToast('O acesso principal Administrador não pode ser removido.', 'error');
       return;
     }
@@ -2755,10 +2769,10 @@ export default function App() {
                   ACESSO RESTRITO
                 </span>
                 <h2 className="text-2xl sm:text-[26px] font-display font-bold text-[var(--ink-primary)] tracking-tight mt-1 mb-2">
-                  Código de acesso
+                  Entrar no sistema
                 </h2>
                 <p className="text-xs sm:text-[13px] text-[var(--ink-secondary)] leading-relaxed">
-                  Informe o seu código de acesso pessoal para abrir a carteira de atendimentos, prontuários, orçamentos e agenda da clínica.
+                  Informe seu e-mail e sua senha cadastrados para acessar prontuários, orçamentos, financeiro e agenda da clínica.
                 </p>
               </div>
               <div className="hidden sm:flex w-12 h-12 rounded-xl bg-[#faf7f7] border border-[var(--border-hairline)] p-1.5 items-center justify-center shrink-0">
@@ -2770,41 +2784,70 @@ export default function App() {
               </div>
             </div>
 
-            <form onSubmit={handlePinLogin} className="space-y-4">
+            <form onSubmit={handleEmailLogin} className="space-y-4">
               <div>
                 <label className="block text-xs sm:text-[13px] font-semibold text-[var(--ink-primary)] mb-1.5">
-                  Senha ou código pessoal
+                  E-mail de acesso
                 </label>
                 <div className="relative flex items-center">
                   <span className="absolute left-3.5 text-[var(--ink-muted)] pointer-events-none">
-                    <Key className="w-4 h-4 text-[var(--ink-muted)] -rotate-45" />
+                    <Mail className="w-4 h-4 text-[var(--ink-muted)]" />
                   </span>
                   <input
-                    type={showPin ? 'text' : 'password'}
-                    maxLength={32}
+                    type="email"
+                    autoComplete="email"
                     autoFocus
-                    value={pinInput}
+                    required
+                    value={loginEmail}
                     onChange={(e) => {
-                      setPinInput(e.target.value);
-                      setPinError('');
+                      setLoginEmail(e.target.value);
+                      setLoginError('');
                     }}
-                    placeholder="Digite sua senha de acesso"
-                    className={`w-full pl-10 pr-11 py-3 min-h-[46px] rounded-xl border text-[var(--ink-primary)] font-mono-tabular text-sm font-medium tracking-widest placeholder:text-[var(--ink-muted)] placeholder:tracking-normal outline-none transition-all ${
-                      pinError
+                    placeholder="seu@email.com"
+                    className={`w-full pl-10 pr-4 py-3 min-h-[46px] rounded-xl border text-[var(--ink-primary)] text-sm font-medium placeholder:text-[var(--ink-muted)] outline-none transition-all ${
+                      loginError
+                        ? 'border-rose-400 bg-rose-50/20 focus:border-rose-500'
+                        : 'border-[var(--border-control)] focus:border-[var(--accent-wine)] focus:ring-2 focus:ring-[#722637]/15'
+                    }`}
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs sm:text-[13px] font-semibold text-[var(--ink-primary)] mb-1.5">
+                  Senha pessoal
+                </label>
+                <div className="relative flex items-center">
+                  <span className="absolute left-3.5 text-[var(--ink-muted)] pointer-events-none">
+                    <Lock className="w-4 h-4 text-[var(--ink-muted)]" />
+                  </span>
+                  <input
+                    type={showLoginPassword ? 'text' : 'password'}
+                    autoComplete="current-password"
+                    maxLength={64}
+                    required
+                    value={loginPassword}
+                    onChange={(e) => {
+                      setLoginPassword(e.target.value);
+                      setLoginError('');
+                    }}
+                    placeholder="Digite sua senha"
+                    className={`w-full pl-10 pr-11 py-3 min-h-[46px] rounded-xl border text-[var(--ink-primary)] text-sm font-medium placeholder:text-[var(--ink-muted)] outline-none transition-all ${
+                      loginError
                         ? 'border-rose-400 bg-rose-50/20 focus:border-rose-500'
                         : 'border-[var(--border-control)] focus:border-[var(--accent-wine)] focus:ring-2 focus:ring-[#722637]/15'
                     }`}
                   />
                   <button
                     type="button"
-                    onClick={() => setShowPin(!showPin)}
+                    onClick={() => setShowLoginPassword(!showLoginPassword)}
                     className="absolute right-2 p-2 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] transition-colors cursor-pointer"
-                    title={showPin ? 'Ocultar senha' : 'Visualizar senha digitada'}
+                    title={showLoginPassword ? 'Ocultar senha' : 'Visualizar senha digitada'}
                   >
-                    {showPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    {showLoginPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
                 </div>
-                {pinError && <p className="text-xs text-rose-600 mt-2 font-medium">{pinError}</p>}
+                {loginError && <p className="text-xs text-rose-600 mt-2 font-medium">{loginError}</p>}
               </div>
 
               <button
@@ -2813,14 +2856,14 @@ export default function App() {
                 className="w-full mt-2 py-3.5 px-4 min-h-[46px] rounded-xl bg-[#261c1a] hover:bg-[#722637] disabled:opacity-60 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-xs active:scale-[0.99]"
               >
                 <Key className="w-4 h-4 text-[#e6cdd0] -rotate-45" />
-                <span>{isLoggingIn ? 'Validando código...' : 'Entrar no sistema'}</span>
+                <span>{isLoggingIn ? 'Validando acesso...' : 'Entrar no sistema'}</span>
                 <ArrowRight className="w-4 h-4 text-[#e6cdd0]" />
               </button>
             </form>
 
             <div className="mt-5 pt-4 border-t border-[var(--border-row)] space-y-3">
               <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--ink-muted)] pt-1">
-                <span>Identificação por código de acesso</span>
+                <span>Autenticação por e-mail e senha</span>
                 <span className="font-semibold text-[var(--accent-wine)] tracking-wide">
                   {CLINIC_INFO.name}
                 </span>
@@ -5862,7 +5905,7 @@ export default function App() {
                     Gerenciamento de Usuários e Permissões
                   </h2>
                   <p className="text-xs sm:text-sm text-[var(--ink-secondary)]">
-                    Cadastre colaboradores com senha de acesso, defina permissões e altere senhas quando precisar.
+                    Cadastre colaboradores com e-mail e senha de acesso, defina permissões e atualize senhas no banco de dados.
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2.5 self-start">
@@ -5880,13 +5923,19 @@ export default function App() {
                       setEditingUserId(null);
                       setUserModalError('');
                       setShowUserModalCode(false);
-                      setNewUserForm({ name: '', code: '', role: 'Dentista / Médico', modules: ['dashboard', 'agenda', 'patients'] });
+                      setNewUserForm({
+                        name: '',
+                        email: '',
+                        password: '',
+                        role: 'Dentista / Médico',
+                        modules: ['dashboard', 'agenda', 'patients']
+                      });
                       setShowNewUserModal(true);
                     }}
                     className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[42px] rounded-xl bg-[#722637] hover:bg-[#5a1d2b] text-white text-sm font-semibold shadow-sm cursor-pointer transition-colors"
                   >
                     <UserPlus className="w-4 h-4" />
-                    Colocar Usuário
+                    Novo Usuário
                   </button>
                 </div>
               </div>
@@ -5896,17 +5945,17 @@ export default function App() {
                   <table className="w-full min-w-[760px] text-left border-collapse">
                     <thead>
                       <tr className="border-b border-[var(--border-hairline)] text-[11px] font-semibold text-[var(--ink-muted)] uppercase tracking-wider bg-[var(--bg-subtle)]">
-                        <th className="p-4">Colaborador</th>
+                        <th className="p-4">Colaborador / E-mail</th>
                         <th className="p-4">Função / Perfil</th>
-                        <th className="p-4">Senha / Acesso</th>
+                        <th className="p-4">Credencial de Acesso</th>
                         <th className="p-4">Módulos com Acesso Autorizado</th>
                         <th className="p-4 text-right">Ações</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[var(--border-row)] text-sm">
                       {users.map((usr) => {
-                        const hasPassword = Boolean(usr.code && usr.code.trim());
-                        const isProtectedAdmin = usr.id === 'usr-admin';
+                        const hasPassword = Boolean(usr.hasPassword);
+                        const isProtectedAdmin = usr.id === 'usr-admin' || usr.id === 'usr-1';
                         const isCurrentOperator = Boolean(
                           authenticatedUser &&
                             (authenticatedUser.id === usr.id ||
@@ -5915,9 +5964,11 @@ export default function App() {
                         const accessRecord = accessCodes.find((ac) => ac.userId === usr.id);
                         const isCodeActive = accessRecord ? accessRecord.active !== false : true;
                         let lastUsedLabel = '';
-                        if (accessRecord?.lastUsedAt) {
+                        if (accessRecord?.lastUsedAt || usr.lastUsedAt) {
                           try {
-                            lastUsedLabel = new Date(accessRecord.lastUsedAt).toLocaleString('pt-BR', {
+                            lastUsedLabel = new Date(
+                              accessRecord?.lastUsedAt || usr.lastUsedAt
+                            ).toLocaleString('pt-BR', {
                               dateStyle: 'short',
                               timeStyle: 'short'
                             });
@@ -5934,6 +5985,11 @@ export default function App() {
                                   </span>
                                 )}
                               </div>
+                              {usr.email && (
+                                <p className="text-xs font-normal text-[var(--ink-muted)] mt-0.5">
+                                  {usr.email}
+                                </p>
+                              )}
                             </td>
                             <td className="p-4">
                               <span className="px-2.5 py-1 rounded-full bg-[#f8eff0] text-[#722637] text-xs font-bold whitespace-nowrap">
@@ -5954,10 +6010,10 @@ export default function App() {
                                   >
                                     <Lock className="w-3.5 h-3.5" />
                                     {!isCodeActive
-                                      ? 'Código bloqueado'
+                                      ? 'Acesso bloqueado'
                                       : hasPassword
-                                        ? 'Código ativo no banco'
-                                        : 'Sem código'}
+                                        ? 'Senha cadastrada no banco'
+                                        : 'Sem senha'}
                                   </span>
                                   <button
                                     type="button"
@@ -6029,7 +6085,8 @@ export default function App() {
                                   setShowUserModalCode(false);
                                   setNewUserForm({
                                     name: usr.name,
-                                    code: '',
+                                    email: usr.email || '',
+                                    password: '',
                                     role: usr.role,
                                     modules: usr.modules || []
                                   });
@@ -6065,7 +6122,7 @@ export default function App() {
                   <form onSubmit={handleCreateUser} className="bg-white rounded-2xl max-w-md w-full p-5 sm:p-6 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto border border-[var(--border-hairline)]">
                     <div className="flex items-center justify-between">
                       <h3 className="font-display font-bold text-lg text-[var(--ink-primary)]">
-                        {editingUserId ? 'Editar Usuário e Permissões' : 'Colocar Novo Usuário para Acesso'}
+                        {editingUserId ? 'Editar Usuário e Permissões' : 'Cadastrar Novo Usuário'}
                       </h3>
                       <button
                         type="button"
@@ -6095,21 +6152,35 @@ export default function App() {
                         />
                       </div>
                       <div>
+                        <label className="block text-xs font-bold text-[var(--ink-secondary)] mb-1">E-mail de Acesso *</label>
+                        <input
+                          type="email"
+                          required
+                          value={newUserForm.email || ''}
+                          onChange={(e) => {
+                            setNewUserForm(p => ({ ...p, email: e.target.value }));
+                            setUserModalError('');
+                          }}
+                          placeholder="colaborador@sttudiosorriso.com"
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-[var(--border-control)] text-sm outline-none focus:border-[#722637]"
+                        />
+                      </div>
+                      <div>
                         <label className="block text-xs font-bold text-[var(--ink-secondary)] mb-1">
                           {editingUserId ? (
-                            <>Nova Senha / Código de Acesso <span className="font-normal text-[var(--ink-muted)]">(opcional — deixe vazio para manter atual)</span></>
+                            <>Nova Senha <span className="font-normal text-[var(--ink-muted)]">(opcional — deixe vazio para manter atual)</span></>
                           ) : (
-                            <>Senha / Código de Acesso *</>
+                            <>Senha de Acesso *</>
                           )}
                         </label>
                         <div className="relative flex items-center">
                           <input
                             type={showUserModalCode ? 'text' : 'password'}
                             required={!editingUserId}
-                            maxLength={32}
-                            value={newUserForm.code || ''}
+                            maxLength={64}
+                            value={newUserForm.password || ''}
                             onChange={(e) => {
-                              setNewUserForm(p => ({ ...p, code: e.target.value }));
+                              setNewUserForm(p => ({ ...p, password: e.target.value }));
                               setUserModalError('');
                             }}
                             placeholder={editingUserId ? 'Digite uma nova senha se desejar alterar' : 'Mínimo 4 caracteres para login'}
@@ -6219,7 +6290,7 @@ export default function App() {
                             Trocar Senha de Acesso
                           </h3>
                           <p className="text-xs text-[var(--ink-secondary)]">
-                            Atualize a senha utilizada para entrar no sistema.
+                            Atualize a senha utilizada para entrar com e-mail no sistema.
                           </p>
                         </div>
                       </div>
@@ -6248,19 +6319,19 @@ export default function App() {
                         >
                           {users.map((u) => (
                             <option key={u.id} value={u.id}>
-                              {u.name} ({u.role})
+                              {u.name} {u.email ? `(${u.email})` : `(${u.role})`}
                             </option>
                           ))}
                         </select>
                       </div>
 
                       <div>
-                        <label className="block text-xs font-bold text-[var(--ink-secondary)] mb-1">Nova Senha / Código de Acesso *</label>
+                        <label className="block text-xs font-bold text-[var(--ink-secondary)] mb-1">Nova Senha *</label>
                         <div className="relative flex items-center">
                           <input
                             type={showNewPassword ? 'text' : 'password'}
                             required
-                            maxLength={32}
+                            maxLength={64}
                             autoFocus
                             value={passwordForm.newCode}
                             onChange={(e) => {
@@ -6287,7 +6358,7 @@ export default function App() {
                           <input
                             type={showConfirmPassword ? 'text' : 'password'}
                             required
-                            maxLength={32}
+                            maxLength={64}
                             value={passwordForm.confirmCode}
                             onChange={(e) => {
                               setPasswordForm(p => ({ ...p, confirmCode: e.target.value }));
@@ -6329,7 +6400,7 @@ export default function App() {
                         type="submit"
                         className="px-5 py-2.5 rounded-xl bg-[#722637] hover:bg-[#5a1d2b] text-white text-sm font-bold cursor-pointer"
                       >
-                        Salvar Nova Senha
+                        Salvar Senha
                       </button>
                     </div>
                   </form>
@@ -6430,7 +6501,7 @@ export default function App() {
                   </div>
                   <div>
                     <p className="text-xs font-semibold text-[var(--ink-muted)] uppercase tracking-wider">Acesso Seguro</p>
-                    <p className="text-lg font-display font-bold text-[var(--ink-primary)] font-mono-tabular">Código Único</p>
+                    <p className="text-lg font-display font-bold text-[var(--ink-primary)] font-mono-tabular">E-mail & Senha</p>
                     <p className="text-[11px] text-emerald-700 font-medium">Sessão validada no servidor</p>
                   </div>
                 </div>
@@ -6570,9 +6641,9 @@ export default function App() {
                       <div className="w-10 h-10 rounded-xl bg-[#f8eff0] text-[#722637] flex items-center justify-center mb-3">
                         <Lock className="w-5 h-5" />
                       </div>
-                      <h4 className="font-bold text-[var(--ink-primary)] text-sm">Autenticação por Código de Acesso</h4>
+                      <h4 className="font-bold text-[var(--ink-primary)] text-sm">Autenticação por E-mail e Senha</h4>
                       <p className="text-xs text-[var(--ink-secondary)] leading-relaxed">
-                        Acesso condicionado a código pessoal validado exclusivamente no servidor, com permissões por perfil e bloqueio imediato de sessões não autorizadas.
+                        Acesso condicionado a e-mail e senha criptografada validados exclusivamente no servidor, com permissões por perfil e bloqueio imediato de sessões não autorizadas.
                       </p>
                     </div>
 
@@ -6592,7 +6663,7 @@ export default function App() {
                       </div>
                       <h4 className="font-bold text-[var(--ink-primary)] text-sm">Auditoria & Cadeia de Custódia</h4>
                       <p className="text-xs text-[var(--ink-secondary)] leading-relaxed">
-                        Cada autenticação, criação, edição e exclusão é registrada automaticamente na trilha de auditoria vinculada ao operador responsável.
+                        Cada autenticação, criação, edição e exclusão é registrada automaticamente na trilha de auditoria vinculada ao usuário responsável.
                       </p>
                     </div>
                   </div>
@@ -6605,7 +6676,7 @@ export default function App() {
                   <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-[var(--border-row)] pb-4">
                     <div>
                       <h3 className="text-base sm:text-lg font-display font-bold text-[var(--ink-primary)]">
-                        Registro de Atividades & Auditoria por Código de Acesso
+                        Registro de Atividades & Auditoria de Acesso
                       </h3>
                       <p className="text-xs text-[var(--ink-secondary)] mt-0.5">
                         Histórico real de autenticações e operações gravadas no banco conforme Art. 6º e 46 da LGPD.
