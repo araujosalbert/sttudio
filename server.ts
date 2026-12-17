@@ -2,7 +2,9 @@ import 'dotenv/config';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
+import { sql } from 'drizzle-orm';
 import { createServer as createViteServer } from 'vite';
+import { db } from './src/db/index.ts';
 import {
   authenticateByAccessCode,
   executeOp,
@@ -80,6 +82,16 @@ async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '15mb' }));
+
+  app.get('/api/health', async (_req, res) => {
+    try {
+      await db.execute(sql`SELECT 1`);
+      res.json({ ok: true });
+    } catch (error) {
+      console.error('Healthcheck DB error:', error);
+      res.status(500).json({ ok: false, error: 'Banco de dados indisponível.' });
+    }
+  });
 
   // Access-code login (only login method)
   app.post('/api/auth/login', async (req, res) => {

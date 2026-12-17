@@ -375,7 +375,9 @@ export default function App() {
         setPinError('Senha ou código de acesso não reconhecido. Verifique e tente novamente.');
         triggerToast('Senha ou código de acesso incorreto.', 'error');
       } else {
-        setPinError('Não foi possível validar o código de acesso no banco de dados.');
+        setPinError(
+          err?.message || 'Não foi possível validar o código de acesso no banco de dados.'
+        );
         triggerToast(err?.message || 'Erro ao conectar ao servidor.', 'error');
       }
     } finally {

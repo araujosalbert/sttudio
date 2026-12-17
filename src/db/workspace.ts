@@ -308,7 +308,7 @@ export async function authenticateByAccessCode(rawCode: string) {
   const cleanCode = String(rawCode || '').trim();
   if (!cleanCode) return { ok: false as const, reason: 'EMPTY' };
 
-  try {
+  const attemptAuth = async () => {
     await ensureClinicBootstrap();
 
     const matched = await db
@@ -361,9 +361,19 @@ export async function authenticateByAccessCode(rawCode: string) {
             : ['dashboard', 'agenda', 'patients'],
       },
     };
-  } catch (error) {
-    console.error('Access code authentication query failed:', error);
-    throw new Error('Falha ao validar código de acesso no banco.', { cause: error });
+  };
+
+  try {
+    return await attemptAuth();
+  } catch (firstError) {
+    console.warn('Access code authentication first attempt failed, retrying once:', firstError);
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      return await attemptAuth();
+    } catch (error) {
+      console.error('Access code authentication query failed:', error);
+      throw new Error('Falha ao validar código de acesso no banco.', { cause: error });
+    }
   }
 }
 

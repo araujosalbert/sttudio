@@ -11,6 +11,28 @@ function setSessionToken(token) {
   memorySessionToken = token || '';
 }
 
+async function performFetchWithRetry(path, fetchOptions, retries = 1) {
+  let lastError;
+  for (let attempt = 0; attempt <= retries; attempt += 1) {
+    try {
+      const res = await fetch(path, fetchOptions);
+      if (attempt < retries && (res.status === 502 || res.status === 503 || res.status === 504)) {
+        await new Promise((resolve) => setTimeout(resolve, 450));
+        continue;
+      }
+      return res;
+    } catch (err) {
+      lastError = err;
+      if (attempt < retries) {
+        await new Promise((resolve) => setTimeout(resolve, 450));
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastError;
+}
+
 async function apiRequest(method, path, body = undefined, options = {}) {
   const headers = {
     'X-Requested-With': 'XMLHttpRequest',
@@ -23,12 +45,16 @@ async function apiRequest(method, path, body = undefined, options = {}) {
     headers.Authorization = `Bearer ${token}`;
   }
 
-  const res = await fetch(path, {
-    method,
-    credentials: 'include',
-    headers,
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-  });
+  const res = await performFetchWithRetry(
+    path,
+    {
+      method,
+      credentials: 'include',
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    },
+    options.retries ?? 1
+  );
 
   if (!res.ok) {
     const data = await res.json().catch(() => null);
@@ -36,12 +62,21 @@ async function apiRequest(method, path, body = undefined, options = {}) {
     err.status = res.status;
     throw err;
   }
-  return res.json();
+
+  const text = await res.text();
+  if (!text) return {};
+  try {
+    return JSON.parse(text);
+  } catch {
+    const err = new Error(`Resposta inválida do servidor em ${path}.`);
+    err.status = res.status || 502;
+    throw err;
+  }
 }
 
 export async function checkAuthSession() {
   try {
-    const data = await apiRequest('GET', '/api/auth/me');
+    const data = await apiRequest('GET', '/api/auth/me', undefined, { retries: 1 });
     if (data?.authenticated && data?.operator) {
       return data.operator;
     }
@@ -52,7 +87,7 @@ export async function checkAuthSession() {
 }
 
 export async function loginWithAccessCode(code) {
-  const data = await apiRequest('POST', '/api/auth/login', { code }, { skipAuth: true });
+  const data = await apiRequest('POST', '/api/auth/login', { code }, { skipAuth: true, retries: 2 });
   if (data?.sessionToken) {
     setSessionToken(data.sessionToken);
   }
@@ -62,25 +97,25 @@ export async function loginWithAccessCode(code) {
 export async function logoutSession() {
   setSessionToken('');
   try {
-    await apiRequest('POST', '/api/auth/logout', {});
+    await apiRequest('POST', '/api/auth/logout', {}, { retries: 0 });
   } catch {
     // Ignore network failures on logout
   }
 }
 
 export async function loadOrInitClinicWorkspace(defaults = {}) {
-  return apiRequest('POST', '/api/workspace', { defaults });
+  return apiRequest('POST', '/api/workspace', { defaults }, { retries: 1 });
 }
 
 export async function fetchAuditLogs() {
-  const data = await apiRequest('GET', '/api/audit-logs');
+  const data = await apiRequest('GET', '/api/audit-logs', undefined, { retries: 1 });
   return Array.isArray(data?.auditLogs) ? data.auditLogs : [];
 }
 
 export async function markAccessCodeUsed(userId) {
   if (!userId) return;
   try {
-    await apiRequest('POST', '/api/mark-used', { userId });
+    await apiRequest('POST', '/api/mark-used', { userId }, { retries: 0 });
   } catch (err) {
     console.warn('Erro ao registrar uso do código:', err);
   }
@@ -88,5 +123,5 @@ export async function markAccessCodeUsed(userId) {
 
 export async function executeDbOp(op) {
   if (!op || !op.type) return { ok: true };
-  return apiRequest('POST', '/api/op', { op });
+  return apiRequest('POST', '/api/op', { op }, { retries: 1 });
 }
