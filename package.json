@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite --host 0.0.0.0",
+    "dev": "tsx server.ts",
+    "start": "tsx server.ts",
     "build": "vite build",
     "preview": "vite preview --host 0.0.0.0",
     "lint": "eslint ."
@@ -13,11 +14,23 @@
     "@neondatabase/serverless": "^1.2.2",
     "@supabase/supabase-js": "^2.120.1",
     "@tailwindcss/vite": "^4.1.8",
+    "@types/express": "^5.0.6",
+    "@types/pg": "^8.23.1",
     "@vitejs/plugin-react": "^4.3.4",
+    "dotenv": "^18.0.10",
+    "drizzle-kit": "^0.31.11",
+    "drizzle-orm": "^0.45.4",
+    "express": "^5.3.0",
+    "firebase": "^13.5.1",
+    "firebase-admin": "^14.7.0",
     "lucide-react": "^0.468.0",
+    "pg": "^8.23.1",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "tailwindcss": "^4.1.8",
+    "tsx": "^4.23.16",
+    "typescript": "^5.8.3",
+    "typescript-eslint": "^8.76.0",
     "vite": "^6.1.0"
   },
   "devDependencies": {

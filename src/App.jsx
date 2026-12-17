@@ -4,9 +4,11 @@ import PatientSearchSelect from './components/PatientSearchSelect.jsx';
 import { PWAInstallButton } from './components/PWAInstallButton.jsx';
 import { OfflineIndicator } from './components/OfflineIndicator.jsx';
 import { matchesPatientByNameOrCpf } from './utils/patientSearch.js';
-import { CLINIC_OWNER_EMAIL } from './lib/api';
 import {
+  CLINIC_OWNER_EMAIL,
   loadOrInitClinicWorkspace,
+  loginWithAccessCode,
+  logoutSession,
   markAccessCodeUsed,
   executeDbOp
 } from './lib/api';
@@ -326,8 +328,11 @@ export default function App() {
   const pendingSyncOpsRef = useRef(pendingSyncOps);
   const flushingQueueRef = useRef(false);
 
-  const handlePinLogin = (e) => {
+  const [isLoggingIn, setIsLoggingIn] = useState(false);
+
+  const handlePinLogin = async (e) => {
     e.preventDefault();
+    if (isLoggingIn) return;
     const clean = pinInput.trim();
     if (!clean) {
       setPinError('Digite sua senha ou código de acesso.');
@@ -336,16 +341,43 @@ export default function App() {
 
     setPinError('');
 
-    const completeOperatorLogin = (operator) => {
+    const completeOperatorLogin = (operator, trackUsage = true) => {
       setAuthenticatedUser(operator);
       try {
         sessionStorage.setItem('sttudio_authenticated_user', JSON.stringify(operator));
       } catch (err) {}
-      markAccessCodeUsed(operator.id).catch(() => {});
+      if (trackUsage) {
+        markAccessCodeUsed(operator.id).catch(() => {});
+      }
       triggerToast(`Acesso autorizado: ${operator.name}`, 'success');
       setPinInput('');
       setPinError('');
     };
+
+    setIsLoggingIn(true);
+    try {
+      const serverOperator = await loginWithAccessCode(clean);
+      if (serverOperator) {
+        completeOperatorLogin(serverOperator, false);
+        return;
+      }
+    } catch (err) {
+      if (err?.status === 401 || err?.status === 403) {
+        const msg =
+          err.status === 403
+            ? 'Este código de acesso está bloqueado pelo administrador.'
+            : 'Senha ou código de acesso não reconhecido. Verifique e tente novamente.';
+        setPinError(msg);
+        triggerToast(
+          err.status === 403 ? 'Código de acesso bloqueado pelo administrador.' : 'Senha ou código de acesso incorreto.',
+          'error'
+        );
+        return;
+      }
+      console.warn('Servidor indisponível, verificando acesso local:', err);
+    } finally {
+      setIsLoggingIn(false);
+    }
 
     const matchedAccess = accessCodes.find((ac) => (ac.code || '').trim() === clean);
     if (matchedAccess) {
@@ -420,6 +452,7 @@ export default function App() {
   };
 
   const handleLogout = () => {
+    logoutSession();
     setAuthenticatedUser(null);
     try {
       sessionStorage.removeItem('sttudio_authenticated_user');
@@ -930,7 +963,7 @@ export default function App() {
           remaining = remaining.slice(1);
           persistPendingQueue(remaining);
         } catch (err) {
-          console.error('Erro ao sincronizar pendência com Neon:', err);
+          console.error('Erro ao sincronizar pendência com o banco de dados:', err);
           break;
         }
       }
@@ -962,10 +995,10 @@ export default function App() {
         } catch (err) {
           const notSent = list.slice(i);
           persistPendingQueue([...pendingSyncOpsRef.current, ...notSent]);
-          console.error('Erro ao gravar no Neon:', err);
+          console.error('Erro ao gravar no banco de dados:', err);
           setTimeout(() => {
             triggerToast(
-              `Não foi possível enviar "${op.label}" ao Neon agora. Alteração guardada localmente para reenvio.`,
+              `Não foi possível enviar "${op.label}" agora. Alteração guardada localmente para reenvio.`,
               'error'
             );
           }, 60);
@@ -981,11 +1014,12 @@ export default function App() {
     [flushPendingSyncOps, persistPendingQueue, triggerToast]
   );
 
-  // Hidratação inicial do Neon (via API serverless em /api, usando DATABASE_URL no servidor)
+  // Hidratação inicial do banco de dados após autenticação por código de acesso
   useEffect(() => {
+    if (!authenticatedUser?.id) return;
     let cancelled = false;
 
-    const initNeon = async () => {
+    const initWorkspace = async () => {
       try {
         let workspace = await loadOrInitClinicWorkspace({
           clinicName: clinicNameRemote || CLINIC_INFO.name,
@@ -1027,18 +1061,26 @@ export default function App() {
         setRemoteTemplates(workspace.documentTemplates || []);
       } catch (err) {
         if (!cancelled) {
-          console.error('[Online DB] Erro ao sincronizar com banco online:', err);
-          triggerToast('Erro ao sincronizar com o banco online. Verifique a conexão.', 'error');
+          if (err?.status === 401) {
+            logoutSession();
+            setAuthenticatedUser(null);
+            try {
+              sessionStorage.removeItem('sttudio_authenticated_user');
+            } catch {}
+            return;
+          }
+          console.error('Erro ao sincronizar com banco de dados:', err);
+          triggerToast('Erro ao sincronizar dados. Verifique a conexão.', 'error');
         }
       }
     };
 
-    initNeon();
+    initWorkspace();
 
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [authenticatedUser?.id]);
 
   const selectedPatient = useMemo(
     () => patients.find((p) => p.id === selectedPatientId) || patients[0],

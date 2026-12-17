@@ -1,9 +1,11 @@
+import tseslint from 'typescript-eslint';
+
 export default [
   {
-    ignores: ['dist/**', 'dev-dist/**', 'node_modules/**', 'public/**', 'scripts/**']
+    ignores: ['dist/**', 'dev-dist/**', 'node_modules/**', 'public/**', 'scripts/**', 'drizzle/**']
   },
   {
-    files: ['src/**/*.{js,jsx,ts,tsx}', 'vite.config.js', 'eslint.config.js'],
+    files: ['src/**/*.{js,jsx}', 'vite.config.js', 'eslint.config.js'],
     languageOptions: {
       ecmaVersion: 'latest',
       sourceType: 'module',
@@ -39,6 +41,15 @@ export default [
       'no-duplicate-case': 'error',
       'no-unreachable': 'error',
       'no-undef': 'error'
+    }
+  },
+  {
+    ...tseslint.configs.base,
+    files: ['server.ts', 'src/**/*.ts'],
+    rules: {
+      'no-dupe-keys': 'error',
+      'no-duplicate-case': 'error',
+      'no-unreachable': 'error'
     }
   }
 ];
