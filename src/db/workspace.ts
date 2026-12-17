@@ -1,10 +1,11 @@
 import crypto from 'node:crypto';
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, gt, lt } from 'drizzle-orm';
 import { db } from './index.ts';
 import {
   appointments,
   auditLogs,
   clinics,
+  clinicSessions,
   clinicUsers,
   dentists,
   documentTemplates,
@@ -399,6 +400,95 @@ export async function getActiveOperatorById(userId: string) {
     console.error('Operator lookup query failed:', error);
     throw new Error('Falha ao verificar operador.', { cause: error });
   }
+}
+
+const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 7; // 7 days
+
+function hashSessionToken(rawToken: string): string {
+  return crypto.createHash('sha256').update(rawToken).digest('hex');
+}
+
+export async function createOperatorSession(userId: string): Promise<string> {
+  const rawToken = crypto.randomBytes(32).toString('base64url');
+  const tokenHash = hashSessionToken(rawToken);
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + SESSION_TTL_MS);
+
+  await db
+    .delete(clinicSessions)
+    .where(and(eq(clinicSessions.clinicId, CLINIC_ID), lt(clinicSessions.expiresAt, now)));
+
+  await db.insert(clinicSessions).values({
+    id: `sess-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`,
+    clinicId: CLINIC_ID,
+    userId,
+    tokenHash,
+    expiresAt,
+    lastSeenAt: now,
+    createdAt: now,
+  });
+
+  return rawToken;
+}
+
+export async function validateSessionToken(rawToken: string) {
+  const cleanToken = String(rawToken || '').trim();
+  if (!cleanToken) return null;
+
+  const tokenHash = hashSessionToken(cleanToken);
+  const now = new Date();
+
+  const rows = await db
+    .select({
+      sessionId: clinicSessions.id,
+      expiresAt: clinicSessions.expiresAt,
+      userId: clinicUsers.id,
+      name: clinicUsers.name,
+      role: clinicUsers.role,
+      modules: clinicUsers.modules,
+      active: clinicUsers.active,
+    })
+    .from(clinicSessions)
+    .innerJoin(clinicUsers, eq(clinicSessions.userId, clinicUsers.id))
+    .where(
+      and(
+        eq(clinicSessions.clinicId, CLINIC_ID),
+        eq(clinicSessions.tokenHash, tokenHash),
+        gt(clinicSessions.expiresAt, now)
+      )
+    )
+    .limit(1);
+
+  const row = rows[0];
+  if (!row || row.active === false) {
+    return null;
+  }
+
+  db.update(clinicSessions)
+    .set({ lastSeenAt: now })
+    .where(eq(clinicSessions.id, row.sessionId))
+    .catch(() => {});
+
+  return {
+    sessionId: row.sessionId,
+    userId: row.userId,
+    name: row.name,
+    role: row.role || 'Operador',
+    modules:
+      Array.isArray(row.modules) && row.modules.length > 0
+        ? row.modules
+        : ['dashboard', 'agenda', 'patients'],
+    exp: row.expiresAt.getTime(),
+  };
+}
+
+export async function revokeSessionToken(rawToken: string): Promise<void> {
+  const cleanToken = String(rawToken || '').trim();
+  if (!cleanToken) return;
+  const tokenHash = hashSessionToken(cleanToken);
+  await db
+    .delete(clinicSessions)
+    .where(and(eq(clinicSessions.clinicId, CLINIC_ID), eq(clinicSessions.tokenHash, tokenHash)));
 }
 
 export async function loadWorkspace(defaults: Record<string, any> = {}) {

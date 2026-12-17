@@ -1,24 +1,25 @@
 import 'dotenv/config';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import express from 'express';
+import express, { type NextFunction, type Request, type Response } from 'express';
 import { sql } from 'drizzle-orm';
 import { createServer as createViteServer } from 'vite';
 import { db } from './src/db/index.ts';
 import {
   authenticateByAccessCode,
+  createOperatorSession,
   executeOp,
   listAuditLogs,
   loadWorkspace,
   markAccessCodeUsed,
+  revokeSessionToken,
 } from './src/db/workspace.ts';
 import {
   clearSessionCookie,
   extractSessionToken,
   requireAuth,
+  resolveOperatorSession,
   setSessionCookie,
-  signOperatorSession,
-  verifyOperatorSession,
   type AuthRequest,
 } from './src/middleware/auth.ts';
 
@@ -93,62 +94,98 @@ async function startServer() {
     }
   });
 
-  // Access-code login (only login method)
-  app.post('/api/auth/login', async (req, res) => {
+  // Recreated Access-Code Entry Handler (PostgreSQL clinic_users + persistent clinic_sessions)
+  const handleAccessCodeEntry = async (req: Request, res: Response) => {
     try {
-      const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
-      if (!code) {
-        res.status(400).json({ error: 'Digite sua senha ou código de acesso.' });
+      const rawInput =
+        typeof req.body?.accessCode === 'string'
+          ? req.body.accessCode
+          : typeof req.body?.code === 'string'
+            ? req.body.code
+            : '';
+      const cleanCode = rawInput.trim();
+      if (!cleanCode) {
+        res.status(400).json({ ok: false, error: 'Informe seu código de acesso pessoal.' });
         return;
       }
 
-      const authResult = await authenticateByAccessCode(code);
+      const authResult = await authenticateByAccessCode(cleanCode);
       if (!authResult.ok) {
         if (authResult.reason === 'BLOCKED') {
-          res.status(403).json({ error: 'Este código de acesso está bloqueado pelo administrador.' });
+          res.status(403).json({
+            ok: false,
+            error: 'Este código de acesso está bloqueado pelo administrador.',
+          });
           return;
         }
-        res.status(401).json({ error: 'Senha ou código de acesso não reconhecido.' });
+        res.status(401).json({
+          ok: false,
+          error: 'Código de acesso não reconhecido. Verifique e tente novamente.',
+        });
         return;
       }
 
-      const token = signOperatorSession(authResult.operator);
-      setSessionCookie(req, res, token);
+      const sessionToken = await createOperatorSession(authResult.operator.id);
+      setSessionCookie(req, res, sessionToken);
+
       res.json({
+        ok: true,
         operator: {
-          ...authResult.operator,
-          code,
+          id: authResult.operator.id,
+          name: authResult.operator.name,
+          role: authResult.operator.role,
+          modules: authResult.operator.modules,
         },
-        sessionToken: token,
+        sessionToken,
       });
     } catch (error) {
-      console.error('Login error:', error);
-      const message = error instanceof Error ? error.message : 'Erro interno ao autenticar.';
-      res.status(500).json({ error: message });
+      console.error('Access-code login error:', error);
+      const message =
+        error instanceof Error ? error.message : 'Erro interno ao validar código de acesso.';
+      res.status(500).json({ ok: false, error: message });
     }
-  });
+  };
 
-  app.post('/api/auth/logout', (req, res) => {
-    clearSessionCookie(req, res);
-    res.json({ ok: true });
-  });
+  app.post('/api/auth/access-code', handleAccessCodeEntry);
+  app.post('/api/auth/login', handleAccessCodeEntry);
 
-  app.get('/api/auth/me', (req, res) => {
-    const token = extractSessionToken(req);
-    const session = token ? verifyOperatorSession(token) : null;
-    if (!session) {
-      res.status(401).json({ authenticated: false });
-      return;
+  const handleSessionCheck = async (req: Request, res: Response) => {
+    try {
+      const session = await resolveOperatorSession(req);
+      if (!session) {
+        res.status(401).json({ authenticated: false });
+        return;
+      }
+      res.json({
+        authenticated: true,
+        operator: {
+          id: session.userId,
+          name: session.name,
+          role: session.role,
+          modules: session.modules,
+        },
+      });
+    } catch (error) {
+      console.error('Session check error:', error);
+      res.status(500).json({ authenticated: false, error: 'Erro ao verificar sessão.' });
     }
-    res.json({
-      authenticated: true,
-      operator: {
-        id: session.userId,
-        name: session.name,
-        role: session.role,
-        modules: session.modules,
-      },
-    });
+  };
+
+  app.get('/api/auth/session', handleSessionCheck);
+  app.get('/api/auth/me', handleSessionCheck);
+
+  app.post('/api/auth/logout', async (req, res) => {
+    try {
+      const token = extractSessionToken(req);
+      if (token) {
+        await revokeSessionToken(token);
+      }
+    } catch (error) {
+      console.warn('Session revocation warning:', error);
+    } finally {
+      clearSessionCookie(req, res);
+      res.json({ ok: true });
+    }
   });
 
   // Protected workspace routes
@@ -168,7 +205,9 @@ async function startServer() {
     try {
       const allowedModules = req.operator?.modules || [];
       if (!allowedModules.includes('lgpd')) {
-        res.status(403).json({ error: 'Seu código de acesso não tem permissão para consultar a auditoria.' });
+        res.status(403).json({
+          error: 'Seu código de acesso não tem permissão para consultar a auditoria.',
+        });
         return;
       }
       const logs = await listAuditLogs(200);
@@ -191,12 +230,13 @@ async function startServer() {
       const requiredModule = OP_REQUIRED_MODULE[op.type];
       const allowedModules = req.operator?.modules || [];
       if (requiredModule && !allowedModules.includes(requiredModule)) {
-        // Allow patient budget payment to also post income transaction when user has patients access,
-        // and allow commission payment to post expense transaction when user has commissions access.
         const isBudgetIncome = op.type === 'createTransaction' && allowedModules.includes('patients');
-        const isCommissionExpense = op.type === 'createTransaction' && allowedModules.includes('commissions');
+        const isCommissionExpense =
+          op.type === 'createTransaction' && allowedModules.includes('commissions');
         if (!isBudgetIncome && !isCommissionExpense) {
-          res.status(403).json({ error: 'Seu código de acesso não tem permissão para esta operação.' });
+          res.status(403).json({
+            error: 'Seu código de acesso não tem permissão para esta operação.',
+          });
           return;
         }
       }
@@ -212,7 +252,8 @@ async function startServer() {
 
   app.post('/api/mark-used', requireAuth, async (req: AuthRequest, res) => {
     try {
-      const userId = req.operator?.userId || (typeof req.body?.userId === 'string' ? req.body.userId : '');
+      const userId =
+        req.operator?.userId || (typeof req.body?.userId === 'string' ? req.body.userId : '');
       await markAccessCodeUsed(userId);
       res.json({ ok: true });
     } catch (error) {
@@ -220,6 +261,17 @@ async function startServer() {
       const message = error instanceof Error ? error.message : 'Erro ao registrar acesso.';
       res.status(500).json({ error: message });
     }
+  });
+
+  // Always return structured JSON for unknown or errored /api/* requests
+  app.all('/api/{*splat}', (_req, res) => {
+    res.status(404).json({ ok: false, error: 'Endpoint da API não encontrado.' });
+  });
+
+  app.use('/api', (err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    console.error('Unhandled API error:', err);
+    const message = err instanceof Error ? err.message : 'Erro interno na API.';
+    res.status(500).json({ ok: false, error: message });
   });
 
   if (process.env['NODE_ENV'] !== 'production') {

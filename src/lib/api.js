@@ -76,7 +76,7 @@ async function apiRequest(method, path, body = undefined, options = {}) {
 
 export async function checkAuthSession() {
   try {
-    const data = await apiRequest('GET', '/api/auth/me', undefined, { retries: 1 });
+    const data = await apiRequest('GET', '/api/auth/session', undefined, { retries: 1 });
     if (data?.authenticated && data?.operator) {
       return data.operator;
     }
@@ -86,8 +86,13 @@ export async function checkAuthSession() {
   }
 }
 
-export async function loginWithAccessCode(code) {
-  const data = await apiRequest('POST', '/api/auth/login', { code }, { skipAuth: true, retries: 2 });
+export async function loginWithAccessCode(accessCode) {
+  const data = await apiRequest(
+    'POST',
+    '/api/auth/access-code',
+    { accessCode },
+    { skipAuth: true, retries: 2 }
+  );
   if (data?.sessionToken) {
     setSessionToken(data.sessionToken);
   }

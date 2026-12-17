@@ -388,6 +388,29 @@ export const auditLogs = pgTable(
   (table) => [index('idx_audit_logs_clinic_created').on(table.clinicId, table.createdAt)]
 );
 
+// 17. Persistent Access-Code Sessions
+export const clinicSessions = pgTable(
+  'clinic_sessions',
+  {
+    id: text('id').primaryKey(),
+    clinicId: text('clinic_id')
+      .notNull()
+      .default('sttudio')
+      .references(() => clinics.id, { onDelete: 'cascade' }),
+    userId: text('user_id')
+      .notNull()
+      .references(() => clinicUsers.id, { onDelete: 'cascade' }),
+    tokenHash: text('token_hash').notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    lastSeenAt: timestamp('last_seen_at', { withTimezone: true }).defaultNow().notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_clinic_sessions_token_hash').on(table.tokenHash),
+    index('idx_clinic_sessions_user').on(table.userId),
+  ]
+);
+
 // Drizzle Relations
 export const usersRelations = relations(users, ({ many }) => ({
   ownedClinics: many(clinics),
@@ -400,6 +423,7 @@ export const clinicsRelations = relations(clinics, ({ one, many }) => ({
   }),
   dentists: many(dentists),
   clinicUsers: many(clinicUsers),
+  clinicSessions: many(clinicSessions),
   procedures: many(procedures),
   patients: many(patients),
   appointments: many(appointments),
