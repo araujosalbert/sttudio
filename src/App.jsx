@@ -318,7 +318,7 @@ export default function App() {
     e.preventDefault();
     if (isLoggingIn) return;
     const accessCode = loginPassword.trim();
-    if (!/^\\d{4,16}$/.test(accessCode)) {
+    if (!/^\d{4,16}$/.test(accessCode)) {
       setLoginError('Informe um código numérico válido.');
       return;
     }
