@@ -9,7 +9,7 @@ import {
   checkAuthSession,
   fetchAuditLogs,
   loadOrInitClinicWorkspace,
-  loginWithEmailPassword,
+  loginWithAccessCode,
   logoutSession,
   executeDbOp
 } from './lib/api';
