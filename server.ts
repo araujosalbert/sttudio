@@ -97,32 +97,24 @@ async function startServer() {
   // Access-code login (PostgreSQL clinic_users + persistent clinic_sessions)
   const handleAccessCodeLogin = async (req: Request, res: Response) => {
     try {
-      const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
-      const password = typeof req.body?.password === 'string' ? req.body.password : '';
-      if (!email || !password) {
-        res.status(400).json({ ok: false, error: 'Informe seu e-mail e sua senha de acesso.' });
+      const accessCode = typeof req.body?.accessCode === 'string' ? req.body.accessCode.trim() : '';
+      if (!/^\\d{4,16}$/.test(accessCode)) {
+        res.status(400).json({ ok: false, error: 'Informe um código numérico válido.' });
         return;
       }
 
       const authResult = await authenticateByAccessCode(accessCode);
       if (!authResult.ok) {
         if (authResult.reason === 'BLOCKED') {
-          res.status(403).json({
-            ok: false,
-            error: 'Este usuário está bloqueado pelo administrador.',
-          });
+          res.status(403).json({ ok: false, error: 'Este usuário está bloqueado pelo administrador.' });
           return;
         }
-        res.status(401).json({
-          ok: false,
-          error: 'E-mail ou senha incorretos. Verifique e tente novamente.',
-        });
+        res.status(401).json({ ok: false, error: 'Código de acesso incorreto.' });
         return;
       }
 
       const sessionToken = await createOperatorSession(authResult.operator.id);
       setSessionCookie(req, res, sessionToken);
-
       res.json({
         ok: true,
         operator: {
@@ -136,8 +128,7 @@ async function startServer() {
       });
     } catch (error) {
       console.error('Access-code login error:', error);
-      const message =
-        error instanceof Error ? error.message : 'Erro interno ao validar credenciais.';
+      const message = error instanceof Error ? error.message : 'Erro interno ao validar o código.';
       res.status(500).json({ ok: false, error: message });
     }
   };
