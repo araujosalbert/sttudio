@@ -1,14 +1,29 @@
 export const CLINIC_ID = 'sttudio';
 export const CLINIC_OWNER_EMAIL = 'sttudiosorriso@gmail.com';
 
+// Keep the bearer token across page reloads. The server also sets an HttpOnly
+// cookie; localStorage is a fallback for deployments where cookies are blocked.
+const SESSION_STORAGE_KEY = 'sttudio_session_token';
 let memorySessionToken = '';
 
 function getSessionToken() {
-  return memorySessionToken || '';
+  if (memorySessionToken) return memorySessionToken;
+  try {
+    memorySessionToken = window.localStorage.getItem(SESSION_STORAGE_KEY) || '';
+  } catch {
+    // Storage can be unavailable in private browsing; the HttpOnly cookie remains usable.
+  }
+  return memorySessionToken;
 }
 
 function setSessionToken(token) {
   memorySessionToken = token || '';
+  try {
+    if (memorySessionToken) window.localStorage.setItem(SESSION_STORAGE_KEY, memorySessionToken);
+    else window.localStorage.removeItem(SESSION_STORAGE_KEY);
+  } catch {
+    // The HttpOnly session cookie remains the primary browser credential.
+  }
 }
 
 async function performFetchWithRetry(path, fetchOptions, retries = 1) {
@@ -87,24 +102,28 @@ export async function checkAuthSession() {
 }
 
 export async function loginWithEmailPassword(email, password) {
+  // Remove stale credentials before attempting a new identity.
+  setSessionToken('');
   const data = await apiRequest(
     'POST',
     '/api/auth/login',
     { email, password },
     { skipAuth: true, retries: 2 }
   );
-  if (data?.sessionToken) {
-    setSessionToken(data.sessionToken);
+  if (!data?.operator || !data?.sessionToken) {
+    throw new Error('O servidor não retornou uma sessão válida. Tente novamente.');
   }
-  return data?.operator;
+  setSessionToken(data.sessionToken);
+  return data.operator;
 }
 
 export async function logoutSession() {
-  setSessionToken('');
   try {
     await apiRequest('POST', '/api/auth/logout', {}, { retries: 0 });
   } catch {
-    // Ignore network failures on logout
+    // Ignore network failures on logout; local credentials are still cleared.
+  } finally {
+    setSessionToken('');
   }
 }
 
