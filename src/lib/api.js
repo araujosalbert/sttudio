@@ -101,13 +101,12 @@ export async function checkAuthSession() {
   }
 }
 
-export async function loginWithAccessCode(accessCode) {
-  // Remove stale credentials before attempting a new identity.
+export async function loginWithEmailPassword(email, password) {
   setSessionToken('');
   const data = await apiRequest(
     'POST',
     '/api/auth/login',
-    { accessCode },
+    { email: String(email || '').trim().toLowerCase(), password: String(password || '') },
     { skipAuth: true, retries: 2 }
   );
   if (!data?.operator || !data?.sessionToken) {
