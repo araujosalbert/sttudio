@@ -316,7 +316,7 @@ export default function App() {
     e.preventDefault();
     if (isLoggingIn) return;
     const code = loginAccessCode.trim();
-    if (!/^\\d{4,16}$/.test(code)) {
+    if (!/^\d{4,16}$/.test(code)) {
       setLoginError('Digite um código de acesso válido.');
       return;
     }
@@ -345,7 +345,6 @@ export default function App() {
   const handleLogout = () => {
     logoutSession();
     setAuthenticatedUser(null);
-    setLoginPassword('');
     setLoginError('');
     triggerToast('Sessão encerrada com segurança.', 'info');
   };
