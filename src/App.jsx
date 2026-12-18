@@ -269,10 +269,8 @@ const getNextMonthKeys = (count, startMonth = '2027-01') => {
 export default function App() {
   const [authenticatedUser, setAuthenticatedUser] = useState(null);
   const [authChecking, setAuthChecking] = useState(true);
-  const [loginEmail, setLoginEmail] = useState('');
-  const [loginPassword, setLoginPassword] = useState('');
+  const [loginAccessCode, setLoginAccessCode] = useState('');
   const [loginError, setLoginError] = useState('');
-  const [showLoginPassword, setShowLoginPassword] = useState(false);
 
   // Estado integralmente conectado ao PostgreSQL (Cloud SQL)
   const [clinicNameRemote, setClinicNameRemote] = useState(CLINIC_INFO.name);
@@ -314,30 +312,28 @@ export default function App() {
     };
   }, []);
 
-  const handleEmailPasswordLogin = async (e) => {
+  const handleAccessCodeLogin = async (e) => {
     e.preventDefault();
     if (isLoggingIn) return;
-    const email = loginEmail.trim().toLowerCase();
-    const password = loginPassword;
-    if (!email || !password) {
-      setLoginError('Informe seu e-mail e sua senha.');
+    const code = loginAccessCode.trim();
+    if (!/^\\d{4,16}$/.test(code)) {
+      setLoginError('Digite um código de acesso válido.');
       return;
     }
 
     setLoginError('');
     setIsLoggingIn(true);
     try {
-      const serverOperator = await loginWithEmailPassword(email, password);
+      const serverOperator = await loginWithAccessCode(code);
       setAuthenticatedUser(serverOperator);
-      setLoginEmail('');
-      setLoginPassword('');
+      setLoginAccessCode('');
       setLoginError('');
       triggerToast(`Bem-vindo(a), ${serverOperator.name}`, 'success');
     } catch (err) {
       if (err?.status === 403) {
         setLoginError('Este usuário está bloqueado pelo administrador.');
       } else if (err?.status === 401) {
-        setLoginError('E-mail ou senha inválidos.');
+        setLoginError('Código de acesso inválido.');
       } else {
         setLoginError(err?.message || 'Não foi possível conectar ao servidor.');
       }
@@ -2671,47 +2667,26 @@ export default function App() {
             <div className="mb-6">
               <span className="text-[11px] font-bold uppercase tracking-wider text-[#b45309]">Acesso seguro</span>
               <h2 className="text-2xl font-display font-bold tracking-tight mt-1 mb-2">Entrar no STTUDIO</h2>
-              <p className="text-sm text-[var(--ink-secondary)]">Use seu e-mail e sua senha cadastrados pela administração.</p>
+              <p className="text-sm text-[var(--ink-secondary)]">Informe seu código de acesso individual.</p>
             </div>
 
-            <form onSubmit={handleEmailPasswordLogin} className="space-y-4">
+            <form onSubmit={handleAccessCodeLogin} className="space-y-4">
               <div>
-                <label htmlFor="sttudio-email" className="block text-xs font-semibold mb-1.5">E-mail</label>
+                <label htmlFor="sttudio-access-code" className="block text-xs font-semibold mb-1.5">Código de acesso</label>
                 <input
-                  id="sttudio-email"
-                  type="email"
-                  autoComplete="username"
+                  id="sttudio-access-code"
+                  type="password"
+                  inputMode="numeric"
+                  pattern="[0-9]{4,16}"
+                  maxLength={16}
+                  autoComplete="one-time-code"
                   autoFocus
                   required
-                  value={loginEmail}
-                  onChange={(e) => { setLoginEmail(e.target.value); setLoginError(''); }}
-                  placeholder="seuemail@clinica.com"
-                  className="w-full px-4 py-3 min-h-[48px] rounded-xl border border-[var(--border-control)] text-sm outline-none focus:border-[#d97706] focus:ring-2 focus:ring-[#d97706]/15"
+                  value={loginAccessCode}
+                  onChange={(e) => { setLoginAccessCode(e.target.value.replace(/\\D/g, '').slice(0, 16)); setLoginError(''); }}
+                  placeholder="Digite seu código"
+                  className="w-full px-4 py-3 min-h-[48px] rounded-xl border border-[var(--border-control)] text-sm tracking-[0.35em] outline-none focus:border-[#d97706] focus:ring-2 focus:ring-[#d97706]/15"
                 />
-              </div>
-
-              <div>
-                <label htmlFor="sttudio-password" className="block text-xs font-semibold mb-1.5">Senha</label>
-                <div className="relative">
-                  <input
-                    id="sttudio-password"
-                    type={showLoginPassword ? 'text' : 'password'}
-                    autoComplete="current-password"
-                    required
-                    value={loginPassword}
-                    onChange={(e) => { setLoginPassword(e.target.value); setLoginError(''); }}
-                    placeholder="Digite sua senha"
-                    className="w-full px-4 pr-12 py-3 min-h-[48px] rounded-xl border border-[var(--border-control)] text-sm outline-none focus:border-[#d97706] focus:ring-2 focus:ring-[#d97706]/15"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowLoginPassword(!showLoginPassword)}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 p-2 text-[var(--ink-muted)]"
-                    title={showLoginPassword ? 'Ocultar senha' : 'Mostrar senha'}
-                  >
-                    {showLoginPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
-                </div>
               </div>
 
               {loginError && <p role="alert" className="text-xs text-rose-600 font-medium">{loginError}</p>}
@@ -2721,7 +2696,7 @@ export default function App() {
                 disabled={isLoggingIn}
                 className="w-full mt-2 py-3.5 px-4 min-h-[48px] rounded-xl bg-[#111827] hover:bg-[#1f2937] disabled:opacity-60 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors shadow-sm"
               >
-                <Lock className="w-4 h-4 text-[#f59e0b]" />
+                <Key className="w-4 h-4 text-[#f59e0b]" />
                 <span>{isLoggingIn ? 'Validando acesso...' : 'Entrar no sistema'}</span>
                 <ArrowRight className="w-4 h-4 text-white/70" />
               </button>
