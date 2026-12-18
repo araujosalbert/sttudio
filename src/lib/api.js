@@ -1,29 +1,14 @@
 export const CLINIC_ID = 'sttudio';
 export const CLINIC_OWNER_EMAIL = 'sttudiosorriso@gmail.com';
 
-// Keep the bearer token across page reloads. The server also sets an HttpOnly
-// cookie; localStorage is a fallback for deployments where cookies are blocked.
-const SESSION_STORAGE_KEY = 'sttudio_session_token';
 let memorySessionToken = '';
 
 function getSessionToken() {
-  if (memorySessionToken) return memorySessionToken;
-  try {
-    memorySessionToken = window.localStorage.getItem(SESSION_STORAGE_KEY) || '';
-  } catch {
-    // Storage can be unavailable in private browsing; the HttpOnly cookie remains usable.
-  }
   return memorySessionToken;
 }
 
 function setSessionToken(token) {
   memorySessionToken = token || '';
-  try {
-    if (memorySessionToken) window.localStorage.setItem(SESSION_STORAGE_KEY, memorySessionToken);
-    else window.localStorage.removeItem(SESSION_STORAGE_KEY);
-  } catch {
-    // The HttpOnly session cookie remains the primary browser credential.
-  }
 }
 
 async function performFetchWithRetry(path, fetchOptions, retries = 1) {
