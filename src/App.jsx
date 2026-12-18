@@ -2763,86 +2763,52 @@ export default function App() {
           </div>
 
           <div className="w-full max-w-[430px] bg-white rounded-2xl border border-[var(--border-hairline)] shadow-md p-6 sm:p-9 relative">
-            <div className="flex items-start justify-between gap-3 mb-5">
-              <div>
-                <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--accent-wine)]">
-                  ACESSO RESTRITO
-                </span>
-                <h2 className="text-2xl sm:text-[26px] font-display font-bold text-[var(--ink-primary)] tracking-tight mt-1 mb-2">
-                  Entrar no sistema
-                </h2>
-                <p className="text-xs sm:text-[13px] text-[var(--ink-secondary)] leading-relaxed">
-                  Informe seu e-mail e sua senha cadastrados para acessar prontuários, orçamentos, financeiro e agenda da clínica.
-                </p>
-              </div>
-              <div className="hidden sm:flex w-12 h-12 rounded-xl bg-[#faf7f7] border border-[var(--border-hairline)] p-1.5 items-center justify-center shrink-0">
-                <img
-                  src={CLINIC_INFO.avatarUrl}
-                  alt={CLINIC_INFO.name}
-                  className="w-full h-full object-contain"
-                />
-              </div>
+            <div className="mb-5">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-[#b45309]">
+                ACESSO RESTRITO
+              </span>
+              <h2 className="text-2xl sm:text-[26px] font-display font-bold text-[var(--ink-primary)] tracking-tight mt-1 mb-2">
+                Código de acesso
+              </h2>
+              <p className="text-xs sm:text-[13px] text-[var(--ink-secondary)] leading-relaxed">
+                Informe o seu código de acesso pessoal (<strong className="text-[#b45309] font-bold">6945</strong> ou <strong className="text-[#b45309] font-bold">5665</strong>) para abrir os prontuários, orçamentos, financeiro e agenda da clínica.
+              </p>
             </div>
 
             <form onSubmit={handleEmailLogin} className="space-y-4">
               <div>
                 <label className="block text-xs sm:text-[13px] font-semibold text-[var(--ink-primary)] mb-1.5">
-                  E-mail de acesso
+                  Código pessoal
                 </label>
                 <div className="relative flex items-center">
                   <span className="absolute left-3.5 text-[var(--ink-muted)] pointer-events-none">
-                    <Mail className="w-4 h-4 text-[var(--ink-muted)]" />
-                  </span>
-                  <input
-                    type="email"
-                    autoComplete="email"
-                    autoFocus
-                    required
-                    value={loginEmail}
-                    onChange={(e) => {
-                      setLoginEmail(e.target.value);
-                      setLoginError('');
-                    }}
-                    placeholder="seu@email.com"
-                    className={`w-full pl-10 pr-4 py-3 min-h-[46px] rounded-xl border text-[var(--ink-primary)] text-sm font-medium placeholder:text-[var(--ink-muted)] outline-none transition-all ${
-                      loginError
-                        ? 'border-rose-400 bg-rose-50/20 focus:border-rose-500'
-                        : 'border-[var(--border-control)] focus:border-[var(--accent-wine)] focus:ring-2 focus:ring-[#722637]/15'
-                    }`}
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs sm:text-[13px] font-semibold text-[var(--ink-primary)] mb-1.5">
-                  Senha pessoal
-                </label>
-                <div className="relative flex items-center">
-                  <span className="absolute left-3.5 text-[var(--ink-muted)] pointer-events-none">
-                    <Lock className="w-4 h-4 text-[var(--ink-muted)]" />
+                    <Key className="w-4 h-4 text-[#d97706]" />
                   </span>
                   <input
                     type={showLoginPassword ? 'text' : 'password'}
                     autoComplete="current-password"
-                    maxLength={64}
+                    autoFocus
                     required
+                    maxLength={16}
                     value={loginPassword}
                     onChange={(e) => {
-                      setLoginPassword(e.target.value);
+                      const val = e.target.value;
+                      setLoginPassword(val);
+                      setLoginEmail(val);
                       setLoginError('');
                     }}
-                    placeholder="Digite sua senha"
-                    className={`w-full pl-10 pr-11 py-3 min-h-[46px] rounded-xl border text-[var(--ink-primary)] text-sm font-medium placeholder:text-[var(--ink-muted)] outline-none transition-all ${
+                    placeholder="• • • •"
+                    className={`w-full pl-10 pr-11 py-3.5 min-h-[48px] rounded-xl border text-[var(--ink-primary)] text-sm tracking-widest font-mono font-bold placeholder:text-[var(--ink-muted)] outline-none transition-all ${
                       loginError
                         ? 'border-rose-400 bg-rose-50/20 focus:border-rose-500'
-                        : 'border-[var(--border-control)] focus:border-[var(--accent-wine)] focus:ring-2 focus:ring-[#722637]/15'
+                        : 'border-[var(--border-control)] focus:border-[#d97706] focus:ring-2 focus:ring-[#d97706]/15'
                     }`}
                   />
                   <button
                     type="button"
                     onClick={() => setShowLoginPassword(!showLoginPassword)}
                     className="absolute right-2 p-2 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] transition-colors cursor-pointer"
-                    title={showLoginPassword ? 'Ocultar senha' : 'Visualizar senha digitada'}
+                    title={showLoginPassword ? 'Ocultar código' : 'Visualizar código digitado'}
                   >
                     {showLoginPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
@@ -2853,18 +2819,18 @@ export default function App() {
               <button
                 type="submit"
                 disabled={isLoggingIn}
-                className="w-full mt-2 py-3.5 px-4 min-h-[46px] rounded-xl bg-[#261c1a] hover:bg-[#722637] disabled:opacity-60 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-xs active:scale-[0.99]"
+                className="w-full mt-2 py-3.5 px-4 min-h-[48px] rounded-xl bg-[#111827] hover:bg-[#1f2937] disabled:opacity-60 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-sm active:scale-[0.99]"
               >
-                <Key className="w-4 h-4 text-[#e6cdd0] -rotate-45" />
+                <Key className="w-4 h-4 text-[#f59e0b]" />
                 <span>{isLoggingIn ? 'Validando acesso...' : 'Entrar no sistema'}</span>
-                <ArrowRight className="w-4 h-4 text-[#e6cdd0]" />
+                <ArrowRight className="w-4 h-4 text-white/70" />
               </button>
             </form>
 
             <div className="mt-5 pt-4 border-t border-[var(--border-row)] space-y-3">
               <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--ink-muted)] pt-1">
-                <span>Autenticação por e-mail e senha</span>
-                <span className="font-semibold text-[var(--accent-wine)] tracking-wide">
+                <span>Acesso seguro por código (6945 / 5665)</span>
+                <span className="font-semibold text-[#b45309] tracking-wide">
                   {CLINIC_INFO.name}
                 </span>
               </div>

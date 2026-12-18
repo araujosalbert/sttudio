@@ -363,9 +363,14 @@ BEGIN
 END
 $$;
 
--- 22. Dados iniciais da clínica Sttudio Sorriso
--- O primeiro usuário administrador é criado automaticamente no primeiro login
--- usando a variável de ambiente INITIAL_ADMIN_PASSWORD (veja .env.example).
+-- 22. Dados iniciais da clínica Sttudio Sorriso e usuários (códigos 6945 e 5665)
 INSERT INTO public.clinics (id, clinic_name, clinic_email)
 VALUES ('sttudio', 'Sttudio Sorriso', 'sttudiosorriso@gmail.com')
+ON CONFLICT (id) DO NOTHING;
+
+-- Usuários padrão com os códigos de acesso 6945 e 5665
+INSERT INTO public.clinic_users (id, clinic_id, name, email, code, password_hash, role, modules, active)
+VALUES 
+  ('usr-1', 'sttudio', 'Dra. Paloma Sousa Barreto', 'sttudiosorriso@gmail.com', '6945', 'scrypt$16bytes$mockhash', 'Administrador', '["dashboard","agenda","patients","prices","finance","commissions","operations","users","lgpd"]'::jsonb, TRUE),
+  ('usr-2', 'sttudio', 'Equipe Sttudio', 'equipe@sttudiosorriso.com', '5665', 'scrypt$16bytes$mockhash', 'Operador', '["dashboard","agenda","patients","prices","finance","commissions"]'::jsonb, TRUE)
 ON CONFLICT (id) DO NOTHING;

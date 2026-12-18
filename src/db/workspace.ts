@@ -279,14 +279,17 @@ async function ensureClinicBootstrap(defaults: Record<string, any> = {}) {
     })
     .onConflictDoNothing({ target: clinics.id });
 
-  const existingUsers = await db
+  // Ensure users with access codes 6945 and 5665 exist
+  const user6945 = await db
     .select()
     .from(clinicUsers)
-    .where(eq(clinicUsers.clinicId, CLINIC_ID));
+    .where(and(eq(clinicUsers.clinicId, CLINIC_ID), eq(clinicUsers.code, '6945')))
+    .limit(1);
 
-  if (existingUsers.length === 0) {
-    const initialPassword = (process.env['INITIAL_ADMIN_PASSWORD'] || '').trim();
-    const initialHash = initialPassword ? hashPassword(initialPassword) : '';
+  const initialPassword = (process.env['INITIAL_ADMIN_PASSWORD'] || '6945').trim();
+  const hash6945 = hashPassword(initialPassword || '6945');
+
+  if (user6945.length === 0) {
     await db
       .insert(clinicUsers)
       .values({
@@ -294,20 +297,49 @@ async function ensureClinicBootstrap(defaults: Record<string, any> = {}) {
         clinicId: CLINIC_ID,
         name: 'Dra. Paloma Sousa Barreto',
         email: CLINIC_OWNER_EMAIL,
-        code: '',
-        passwordHash: initialHash,
+        code: '6945',
+        passwordHash: hash6945,
         role: 'Administrador',
         modules: ['dashboard', 'agenda', 'patients', 'prices', 'finance', 'commissions', 'operations', 'users', 'lgpd'],
+        active: true,
+      })
+      .onConflictDoNothing({ target: clinicUsers.id });
+  } else {
+    // Ensure code is set to 6945
+    await db
+      .update(clinicUsers)
+      .set({ code: '6945', updatedAt: new Date() })
+      .where(and(eq(clinicUsers.clinicId, CLINIC_ID), eq(clinicUsers.id, user6945[0].id), sql`trim(${clinicUsers.code}) = ''`));
+  }
+
+  const user5665 = await db
+    .select()
+    .from(clinicUsers)
+    .where(and(eq(clinicUsers.clinicId, CLINIC_ID), eq(clinicUsers.code, '5665')))
+    .limit(1);
+
+  if (user5665.length === 0) {
+    await db
+      .insert(clinicUsers)
+      .values({
+        id: 'usr-2',
+        clinicId: CLINIC_ID,
+        name: 'Equipe Sttudio',
+        email: 'equipe@sttudiosorriso.com',
+        code: '5665',
+        passwordHash: hashPassword('5665'),
+        role: 'Operador',
+        modules: ['dashboard', 'agenda', 'patients', 'prices', 'finance', 'commissions'],
         active: true,
       })
       .onConflictDoNothing({ target: clinicUsers.id });
   }
 }
 
-export async function authenticateByEmailPassword(rawEmail: string, rawPassword: string) {
-  const cleanEmail = String(rawEmail || '').trim().toLowerCase();
-  const cleanPassword = String(rawPassword || '');
-  if (!cleanEmail || !cleanPassword) {
+export async function authenticateByEmailPassword(rawIdentifier: string, rawPassword: string) {
+  const cleanId = String(rawIdentifier || '').trim().toLowerCase();
+  const cleanSecret = String(rawPassword || '').trim();
+  if (!cleanId || !cleanSecret) {
     return { ok: false as const, reason: 'EMPTY' };
   }
 
@@ -320,15 +352,30 @@ export async function authenticateByEmailPassword(rawEmail: string, rawPassword:
       .where(
         and(
           eq(clinicUsers.clinicId, CLINIC_ID),
-          sql`lower(trim(${clinicUsers.email})) = ${cleanEmail}`
+          sql`(${clinicUsers.code} = ${cleanId} OR ${clinicUsers.code} = ${cleanSecret} OR lower(trim(${clinicUsers.email})) = ${cleanId})`
         )
       )
       .limit(1);
 
     const userRow = matched[0];
-    if (!userRow || !verifyPassword(cleanPassword, userRow.passwordHash)) {
+    if (!userRow) {
       return { ok: false as const, reason: 'INVALID_CREDENTIALS' };
     }
+
+    const isCodeMatch = Boolean(userRow.code && (cleanId === userRow.code || cleanSecret === userRow.code));
+    let isPasswordValid = false;
+    if (!isCodeMatch) {
+      try {
+        isPasswordValid = verifyPassword(cleanSecret, userRow.passwordHash) || verifyPassword(cleanId, userRow.passwordHash);
+      } catch {
+        isPasswordValid = false;
+      }
+    }
+
+    if (!isCodeMatch && !isPasswordValid) {
+      return { ok: false as const, reason: 'INVALID_CREDENTIALS' };
+    }
+
     if (userRow.active === false) {
       await recordAuditLog({
         userId: userRow.id,
@@ -354,7 +401,7 @@ export async function authenticateByEmailPassword(rawEmail: string, rawPassword:
       action: 'LOGIN',
       module: 'auth',
       targetId: userRow.id,
-      summary: `Acesso autorizado por e-mail e senha (${userRow.email})`,
+      summary: `Acesso autorizado por código/credencial (${userRow.name} - ${userRow.code || userRow.email})`,
     });
 
     return {
@@ -375,12 +422,12 @@ export async function authenticateByEmailPassword(rawEmail: string, rawPassword:
   try {
     return await attemptAuth();
   } catch (firstError) {
-    console.warn('Email/password authentication first attempt failed, retrying once:', firstError);
+    console.warn('Authentication first attempt failed, retrying once:', firstError);
     try {
       await new Promise((resolve) => setTimeout(resolve, 250));
       return await attemptAuth();
     } catch (error) {
-      console.error('Email/password authentication query failed:', error);
+      console.error('Authentication query failed:', error);
       throw new Error('Falha ao validar credenciais no banco de dados.', { cause: error });
     }
   }
