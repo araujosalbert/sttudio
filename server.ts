@@ -6,7 +6,7 @@ import { sql } from 'drizzle-orm';
 import { createServer as createViteServer } from 'vite';
 import { db } from './src/db/index.ts';
 import {
-  authenticateByEmailPassword,
+  authenticateByAccessCode,
   createOperatorSession,
   executeOp,
   listAuditLogs,
@@ -94,23 +94,22 @@ export async function createApp() {
     }
   });
 
-  // Email/password login using scrypt password hashes stored in PostgreSQL.
-  const handleEmailPasswordLogin = async (req: Request, res: Response) => {
+  // Access-code login. The code is matched against an active operator in PostgreSQL.
+  const handleAccessCodeLogin = async (req: Request, res: Response) => {
     try {
-      const email = typeof req.body?.email === 'string' ? req.body.email.trim() : '';
-      const password = typeof req.body?.password === 'string' ? req.body.password : '';
-      if (!email || !password || password.length > 256) {
-        res.status(400).json({ ok: false, error: 'Informe e-mail e senha.' });
+      const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
+      if (!/^\\d{4,16}$/.test(code)) {
+        res.status(400).json({ ok: false, error: 'Informe um código de acesso válido.' });
         return;
       }
 
-      const authResult = await authenticateByEmailPassword(email, password);
+      const authResult = await authenticateByAccessCode(code);
       if (!authResult.ok) {
         if (authResult.reason === 'BLOCKED') {
           res.status(403).json({ ok: false, error: 'Este usuário está bloqueado pelo administrador.' });
           return;
         }
-        res.status(401).json({ ok: false, error: 'E-mail ou senha inválidos.' });
+        res.status(401).json({ ok: false, error: 'Código de acesso inválido.' });
         return;
       }
 
@@ -122,13 +121,12 @@ export async function createApp() {
         sessionToken,
       });
     } catch (error) {
-      console.error('Email/password login error:', error);
-      res.status(500).json({ ok: false, error: 'Não foi possível validar as credenciais.' });
+      console.error('Access-code login error:', error);
+      res.status(500).json({ ok: false, error: 'Não foi possível validar o código de acesso.' });
     }
   };
 
-  app.post('/api/auth/login', handleEmailPasswordLogin);
-  app.post('/api/auth/password', handleEmailPasswordLogin);
+  app.post('/api/auth/login', handleAccessCodeLogin);
 
   const handleSessionCheck = async (req: Request, res: Response) => {
     try {
