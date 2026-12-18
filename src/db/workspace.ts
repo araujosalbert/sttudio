@@ -257,6 +257,73 @@ export async function listAuditLogs(limitCount = 200) {
 }
 
 async function ensureClinicBootstrap(defaults: Record<string, any> = {}) {
+  try {
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS "clinics" (
+        "id" text PRIMARY KEY,
+        "clinic_name" text NOT NULL DEFAULT 'Sttudio Sorriso',
+        "clinic_subtitle" text NOT NULL DEFAULT 'Odontologia Especializada',
+        "clinic_email" text NOT NULL DEFAULT 'sttudiosorriso@gmail.com',
+        "clinic_phone" text NOT NULL DEFAULT '(11) 91716-7731',
+        "clinic_address" text NOT NULL DEFAULT 'R. Dr. Zuquim, 449 - Sala 09 · Santana · São Paulo - SP',
+        "clinic_city_state" text NOT NULL DEFAULT 'São Paulo - SP',
+        "clinic_instagram" text NOT NULL DEFAULT '@sttudiosorriso',
+        "principal_dentist_name" text NOT NULL DEFAULT 'Dra. Paloma Sousa Barreto',
+        "principal_dentist_cro" text NOT NULL DEFAULT 'CROSP 123614',
+        "owner_uid" text,
+        "lgpd_acceptance" jsonb NOT NULL DEFAULT '{"accepted": true, "acceptedAt": null, "acceptedBy": "Administrador", "version": "v1.0.0"}',
+        "created_at" timestamp with time zone DEFAULT now() NOT NULL,
+        "updated_at" timestamp with time zone DEFAULT now() NOT NULL
+      );
+    `);
+
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS "clinic_users" (
+        "id" text PRIMARY KEY,
+        "clinic_id" text NOT NULL DEFAULT 'sttudio',
+        "name" text NOT NULL,
+        "email" text NOT NULL DEFAULT '',
+        "code" text NOT NULL DEFAULT '',
+        "password_hash" text NOT NULL DEFAULT '',
+        "role" text NOT NULL DEFAULT 'Operador',
+        "modules" jsonb NOT NULL DEFAULT '["dashboard"]',
+        "active" boolean NOT NULL DEFAULT true,
+        "last_used_at" timestamp with time zone,
+        "created_at" timestamp with time zone DEFAULT now() NOT NULL,
+        "updated_at" timestamp with time zone DEFAULT now() NOT NULL
+      );
+    `);
+
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS "clinic_sessions" (
+        "id" text PRIMARY KEY,
+        "clinic_id" text NOT NULL DEFAULT 'sttudio',
+        "user_id" text NOT NULL,
+        "token_hash" text NOT NULL,
+        "expires_at" timestamp with time zone NOT NULL,
+        "last_seen_at" timestamp with time zone DEFAULT now() NOT NULL,
+        "created_at" timestamp with time zone DEFAULT now() NOT NULL
+      );
+    `);
+
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS "audit_logs" (
+        "id" text PRIMARY KEY,
+        "clinic_id" text NOT NULL DEFAULT 'sttudio',
+        "user_id" text NOT NULL DEFAULT '',
+        "user_name" text NOT NULL DEFAULT '',
+        "user_role" text NOT NULL DEFAULT '',
+        "action" text NOT NULL,
+        "module" text NOT NULL,
+        "target_id" text NOT NULL DEFAULT '',
+        "summary" text NOT NULL,
+        "created_at" timestamp with time zone DEFAULT now() NOT NULL
+      );
+    `);
+  } catch (err) {
+    console.warn('Auto table creation warning:', err);
+  }
+
   await db
     .insert(clinics)
     .values({

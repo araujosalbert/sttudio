@@ -6,10 +6,10 @@ import { OfflineIndicator } from './components/OfflineIndicator.jsx';
 import { matchesPatientByNameOrCpf } from './utils/patientSearch.js';
 import {
   CLINIC_OWNER_EMAIL,
-  checkAuthSession,
+  subscribeToAuthSession,
   fetchAuditLogs,
   loadOrInitClinicWorkspace,
-  loginWithAccessCode,
+  loginWithGoogle,
   logoutSession,
   executeDbOp
 } from './lib/api';
@@ -295,55 +295,63 @@ export default function App() {
 
   const [isLoggingIn, setIsLoggingIn] = useState(false);
 
-  useEffect(() => {
-    let active = true;
-    checkAuthSession()
-      .then((operator) => {
-        if (!active) return;
-        if (operator) {
-          setAuthenticatedUser(operator);
+  const formatFriendlyAuthError = (errOrMsg) => {
+    const raw = typeof errOrMsg === 'string' ? errOrMsg : errOrMsg?.message || '';
+    if (errOrMsg?.code === 'auth/popup-closed-by-user') {
+      return 'Janela de login fechada antes da confirmação.';
+    }
+    if (errOrMsg?.code === 'auth/popup-blocked') {
+      return 'Permita pop-ups no navegador para entrar com sua conta Google.';
+    }
+    if (raw.startsWith('{') && raw.includes('"error"')) {
+      try {
+        const parsed = JSON.parse(raw);
+        if (String(parsed.error || '').toLowerCase().includes('permission')) {
+          return 'Permissão insuficiente no banco de dados para validar este acesso. Tente novamente ou verifique se seu e-mail está autorizado.';
         }
-      })
-      .finally(() => {
-        if (active) setAuthChecking(false);
-      });
+        return parsed.error || 'Não foi possível validar sua conta Google.';
+      } catch {
+        // Fall through
+      }
+    }
+    return raw || 'Não foi possível validar sua conta Google.';
+  };
+
+  useEffect(() => {
+    const unsubscribe = subscribeToAuthSession(({ operator, error }) => {
+      if (operator) {
+        setAuthenticatedUser(operator);
+        setLoginError('');
+      } else {
+        setAuthenticatedUser(null);
+        if (error) setLoginError(formatFriendlyAuthError(error));
+      }
+      setAuthChecking(false);
+    });
     return () => {
-      active = false;
+      if (typeof unsubscribe === 'function') unsubscribe();
     };
   }, []);
 
-  const handleAccessCodeLogin = async (e) => {
-    e.preventDefault();
+  const handleGoogleLogin = async () => {
     if (isLoggingIn) return;
-    const code = loginAccessCode.trim();
-    if (!/^\d{4,16}$/.test(code)) {
-      setLoginError('Digite um código de acesso válido.');
-      return;
-    }
-
     setLoginError('');
     setIsLoggingIn(true);
     try {
-      const serverOperator = await loginWithAccessCode(code);
+      const serverOperator = await loginWithGoogle();
       setAuthenticatedUser(serverOperator);
       setLoginAccessCode('');
       setLoginError('');
       triggerToast(`Bem-vindo(a), ${serverOperator.name}`, 'success');
     } catch (err) {
-      if (err?.status === 403) {
-        setLoginError('Este usuário está bloqueado pelo administrador.');
-      } else if (err?.status === 401) {
-        setLoginError('Código de acesso inválido.');
-      } else {
-        setLoginError(err?.message || 'Não foi possível conectar ao servidor.');
-      }
+      setLoginError(formatFriendlyAuthError(err));
     } finally {
       setIsLoggingIn(false);
     }
   };
 
-  const handleLogout = () => {
-    logoutSession();
+  const handleLogout = async () => {
+    await logoutSession();
     setAuthenticatedUser(null);
     setLoginError('');
     triggerToast('Sessão encerrada com segurança.', 'info');
@@ -452,21 +460,6 @@ export default function App() {
     }
 
     const cleanPassword = (newUserForm.password || '').trim();
-    if (!editingUserId && !cleanPassword) {
-      setUserModalError('Defina uma senha de acesso (mínimo de 4 caracteres).');
-      triggerToast('Defina uma senha para o novo usuário.', 'error');
-      return;
-    }
-    if (cleanPassword && cleanPassword.length < 4) {
-      setUserModalError('A senha deve ter pelo menos 4 caracteres.');
-      triggerToast('Senha muito curta (mínimo 4 caracteres).', 'error');
-      return;
-    }
-    if (cleanPassword && cleanPassword.length > 64) {
-      setUserModalError('A senha deve ter no máximo 64 caracteres.');
-      triggerToast('Senha muito longa (máximo 64 caracteres).', 'error');
-      return;
-    }
 
     const duplicateEmail = users.find(
       (u) => u.id !== editingUserId && (u.email || '').trim().toLowerCase() === cleanEmail
@@ -866,26 +859,37 @@ export default function App() {
 
       for (const op of list) {
         try {
-          await executeDbOp({
-            type: op.type,
-            args: Array.isArray(op.args) ? op.args : []
-          });
+          await executeDbOp(
+            {
+              type: op.type,
+              args: Array.isArray(op.args) ? op.args : []
+            },
+            authenticatedUser
+          );
         } catch (err) {
           console.error('Erro ao gravar no banco de dados:', err);
           if (err?.status === 401) {
             logoutSession();
             setAuthenticatedUser(null);
           }
-          triggerToast(
-            err?.message || `Não foi possível salvar "${op.label || 'alteração'}" no banco de dados.`,
-            'error'
-          );
+          let userMsg = err?.message || `Não foi possível salvar "${op.label || 'alteração'}" no banco de dados.`;
+          if (typeof userMsg === 'string' && userMsg.startsWith('{')) {
+            try {
+              const parsed = JSON.parse(userMsg);
+              if (parsed?.operationType) {
+                userMsg = `Sem permissão para "${op.label || parsed.operationType}" no banco online.`;
+              }
+            } catch {
+              // Keep original message
+            }
+          }
+          triggerToast(userMsg, 'error');
           return false;
         }
       }
       return true;
     },
-    [triggerToast]
+    [triggerToast, authenticatedUser]
   );
 
   const refreshAuditLogs = useCallback(async () => {
@@ -2664,42 +2668,35 @@ export default function App() {
 
           <div className="bg-white rounded-2xl border border-[var(--border-hairline)] shadow-md p-6 sm:p-9">
             <div className="mb-6">
-              <span className="text-[11px] font-bold uppercase tracking-wider text-[#b45309]">Acesso seguro</span>
+              <span className="text-[11px] font-bold uppercase tracking-wider text-[#722637]">Acesso online seguro</span>
               <h2 className="text-2xl font-display font-bold tracking-tight mt-1 mb-2">Entrar no STTUDIO</h2>
-              <p className="text-sm text-[var(--ink-secondary)]">Informe seu código de acesso individual.</p>
+              <p className="text-sm text-[var(--ink-secondary)]">
+                Autentique-se com sua conta Google autorizada para sincronizar prontuários e agenda em tempo real.
+              </p>
             </div>
 
-            <form onSubmit={handleAccessCodeLogin} className="space-y-4">
-              <div>
-                <label htmlFor="sttudio-access-code" className="block text-xs font-semibold mb-1.5">Código de acesso</label>
-                <input
-                  id="sttudio-access-code"
-                  type="password"
-                  inputMode="numeric"
-                  pattern="[0-9]{4,16}"
-                  maxLength={16}
-                  autoComplete="one-time-code"
-                  autoFocus
-                  required
-                  value={loginAccessCode}
-                  onChange={(e) => { setLoginAccessCode(e.target.value.replace(/\\D/g, '').slice(0, 16)); setLoginError(''); }}
-                  placeholder="Digite seu código"
-                  className="w-full px-4 py-3 min-h-[48px] rounded-xl border border-[var(--border-control)] text-sm tracking-[0.35em] outline-none focus:border-[#d97706] focus:ring-2 focus:ring-[#d97706]/15"
-                />
-              </div>
-
-              {loginError && <p role="alert" className="text-xs text-rose-600 font-medium">{loginError}</p>}
+            <div className="space-y-4">
+              {loginError && (
+                <div role="alert" className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-xl p-3 font-medium break-words overflow-hidden leading-relaxed">
+                  {loginError}
+                </div>
+              )}
 
               <button
-                type="submit"
+                type="button"
+                onClick={handleGoogleLogin}
                 disabled={isLoggingIn}
-                className="w-full mt-2 py-3.5 px-4 min-h-[48px] rounded-xl bg-[#111827] hover:bg-[#1f2937] disabled:opacity-60 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors shadow-sm"
+                className="w-full py-3.5 px-4 min-h-[48px] rounded-xl bg-[#261c1a] hover:bg-[#3a2b28] disabled:opacity-60 text-white font-semibold text-sm flex items-center justify-center gap-2.5 transition-colors shadow-sm cursor-pointer"
               >
-                <Key className="w-4 h-4 text-[#f59e0b]" />
-                <span>{isLoggingIn ? 'Validando acesso...' : 'Entrar no sistema'}</span>
+                {isLoggingIn ? (
+                  <RefreshCw className="w-4 h-4 text-[#e6cdd0] animate-spin" />
+                ) : (
+                  <ShieldCheck className="w-4 h-4 text-[#e6cdd0]" />
+                )}
+                <span>{isLoggingIn ? 'Validando conta online...' : 'Entrar com Google'}</span>
                 <ArrowRight className="w-4 h-4 text-white/70" />
               </button>
-            </form>
+            </div>
 
             <div className="mt-5 pt-4 border-t border-[var(--border-row)] flex items-center justify-between text-[11px] text-[var(--ink-muted)]">
               <span>Acesso individual protegido</span>
@@ -5999,36 +5996,8 @@ export default function App() {
                           className="w-full px-3.5 py-2.5 rounded-xl border border-[var(--border-control)] text-sm outline-none focus:border-[#722637]"
                         />
                       </div>
-                      <div>
-                        <label className="block text-xs font-bold text-[var(--ink-secondary)] mb-1">
-                          {editingUserId ? (
-                            <>Nova Senha <span className="font-normal text-[var(--ink-muted)]">(opcional — deixe vazio para manter atual)</span></>
-                          ) : (
-                            <>Senha de Acesso *</>
-                          )}
-                        </label>
-                        <div className="relative flex items-center">
-                          <input
-                            type={showUserModalCode ? 'text' : 'password'}
-                            required={!editingUserId}
-                            maxLength={64}
-                            value={newUserForm.password || ''}
-                            onChange={(e) => {
-                              setNewUserForm(p => ({ ...p, password: e.target.value }));
-                              setUserModalError('');
-                            }}
-                            placeholder={editingUserId ? 'Digite uma nova senha se desejar alterar' : 'Mínimo 4 caracteres para login'}
-                            className="w-full pl-3.5 pr-10 py-2.5 rounded-xl border border-[var(--border-control)] text-sm outline-none focus:border-[#722637]"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => setShowUserModalCode((v) => !v)}
-                            className="absolute right-2.5 p-1.5 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
-                            title={showUserModalCode ? 'Ocultar senha' : 'Mostrar senha'}
-                          >
-                            {showUserModalCode ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                          </button>
-                        </div>
+                      <div className="rounded-xl bg-[#fdf9fa] border border-[var(--border-hairline)] p-3 text-xs text-[var(--ink-secondary)]">
+                        O acesso deste colaborador será liberado automaticamente assim que ele entrar com o e-mail Google informado acima.
                       </div>
                       <div>
                         <label className="block text-xs font-bold text-[var(--ink-secondary)] mb-1">Perfil / Função</label>

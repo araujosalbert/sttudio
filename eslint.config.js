@@ -1,9 +1,11 @@
 import tseslint from 'typescript-eslint';
+import firebaseRulesPlugin from '@firebase/eslint-plugin-security-rules';
 
 export default [
   {
     ignores: ['dist/**', 'dev-dist/**', 'node_modules/**', 'public/**', 'scripts/**', 'drizzle/**']
   },
+  firebaseRulesPlugin.configs['flat/recommended'],
   {
     files: ['src/**/*.{js,jsx}', 'vite.config.js', 'eslint.config.js'],
     languageOptions: {
