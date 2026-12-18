@@ -9,7 +9,7 @@ import {
   checkAuthSession,
   fetchAuditLogs,
   loadOrInitClinicWorkspace,
-  loginWithAccessCode,
+  loginWithEmailPassword,
   logoutSession,
   executeDbOp
 } from './lib/api';
@@ -314,38 +314,32 @@ export default function App() {
     };
   }, []);
 
-  const handleAccessCodeLogin = async (e) => {
+  const handleEmailPasswordLogin = async (e) => {
     e.preventDefault();
     if (isLoggingIn) return;
-    const accessCode = loginPassword.trim();
-    if (!/^\d{4,16}$/.test(accessCode)) {
-      setLoginError('Informe um código numérico válido.');
+    const email = loginEmail.trim().toLowerCase();
+    const password = loginPassword;
+    if (!email || !password) {
+      setLoginError('Informe seu e-mail e sua senha.');
       return;
     }
 
     setLoginError('');
     setIsLoggingIn(true);
     try {
-      const serverOperator = await loginWithAccessCode(accessCode);
-      if (serverOperator) {
-        setAuthenticatedUser(serverOperator);
-        triggerToast(`Acesso autorizado: ${serverOperator.name}`, 'success');
-        setLoginPassword('');
-        setLoginError('');
-        return;
-      }
-      setLoginError('Código de acesso incorreto.');
-      triggerToast('Código de acesso incorreto.', 'error');
+      const serverOperator = await loginWithEmailPassword(email, password);
+      setAuthenticatedUser(serverOperator);
+      setLoginEmail('');
+      setLoginPassword('');
+      setLoginError('');
+      triggerToast(`Bem-vindo(a), ${serverOperator.name}`, 'success');
     } catch (err) {
       if (err?.status === 403) {
         setLoginError('Este usuário está bloqueado pelo administrador.');
-        triggerToast('Usuário bloqueado pelo administrador.', 'error');
       } else if (err?.status === 401) {
-        setLoginError('Código de acesso incorreto. Verifique e tente novamente.');
-        triggerToast('Código de acesso incorreto.', 'error');
+        setLoginError('E-mail ou senha inválidos.');
       } else {
-        setLoginError(err?.message || 'Não foi possível validar o código no banco de dados.');
-        triggerToast(err?.message || 'Erro ao conectar ao servidor.', 'error');
+        setLoginError(err?.message || 'Não foi possível conectar ao servidor.');
       }
     } finally {
       setIsLoggingIn(false);
@@ -2663,180 +2657,84 @@ export default function App() {
 
   if (!authenticatedUser) {
     return (
-      <div className="min-h-screen flex flex-col lg:flex-row font-sans text-[var(--ink-primary)] bg-sttudio-rose-gradient">
-        {/* PAINEL ESQUERDO ESCURO COM GRID TÉCNICO (DESKTOP) */}
-        <aside className="hidden lg:flex lg:w-[44%] xl:w-[42%] bg-[#1b1312] bg-technical-grid text-[#f4eaec] flex-col justify-between p-10 xl:p-12 border-r border-[#3a2b28] relative overflow-hidden">
-          {/* Topo: Avatar oficial + Nome + Versão */}
-          <div className="flex items-center justify-between gap-4 relative z-10">
-            <div className="flex items-center gap-3.5">
-              <div className="w-11 h-11 rounded-xl bg-[#faf7f7] border border-[#e6cdd0]/40 flex items-center justify-center p-1.5 shadow-sm shrink-0">
-                <img
-                  src={CLINIC_INFO.avatarUrl}
-                  alt={CLINIC_INFO.name}
-                  className="w-full h-full object-contain"
+      <div className="min-h-screen flex flex-col items-center justify-center p-4 sm:p-8 font-sans text-[var(--ink-primary)] bg-sttudio-rose-gradient">
+        <main className="w-full max-w-[430px]">
+          <div className="flex items-center justify-center gap-3 mb-6">
+            <img src={CLINIC_INFO.avatarUrl} alt={CLINIC_INFO.name} className="w-12 h-12 object-contain rounded-xl bg-white p-1.5 border border-[var(--border-hairline)]" />
+            <div>
+              <h1 className="font-display font-bold text-lg">{CLINIC_INFO.name}</h1>
+              <p className="text-xs text-[var(--ink-secondary)]">{CLINIC_INFO.subtitle}</p>
+            </div>
+          </div>
+
+          <div className="bg-white rounded-2xl border border-[var(--border-hairline)] shadow-md p-6 sm:p-9">
+            <div className="mb-6">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-[#b45309]">Acesso seguro</span>
+              <h2 className="text-2xl font-display font-bold tracking-tight mt-1 mb-2">Entrar no STTUDIO</h2>
+              <p className="text-sm text-[var(--ink-secondary)]">Use seu e-mail e sua senha cadastrados pela administração.</p>
+            </div>
+
+            <form onSubmit={handleEmailPasswordLogin} className="space-y-4">
+              <div>
+                <label htmlFor="sttudio-email" className="block text-xs font-semibold mb-1.5">E-mail</label>
+                <input
+                  id="sttudio-email"
+                  type="email"
+                  autoComplete="username"
+                  autoFocus
+                  required
+                  value={loginEmail}
+                  onChange={(e) => { setLoginEmail(e.target.value); setLoginError(''); }}
+                  placeholder="seuemail@clinica.com"
+                  className="w-full px-4 py-3 min-h-[48px] rounded-xl border border-[var(--border-control)] text-sm outline-none focus:border-[#d97706] focus:ring-2 focus:ring-[#d97706]/15"
                 />
               </div>
+
               <div>
-                <p className="font-display font-bold text-base text-white leading-tight">
-                  {CLINIC_INFO.name}
-                </p>
-                <p className="text-xs text-[#cbb5b8]">{CLINIC_INFO.subtitle}</p>
-              </div>
-            </div>
-            <span className="font-mono-tabular text-xs font-semibold text-[#e6cdd0] bg-[#261c1a] border border-[#3a2b28] px-2.5 py-1 rounded-lg">
-              {SYSTEM_VERSION}
-            </span>
-          </div>
-
-          {/* Bloco central editorial */}
-          <div className="space-y-6 my-auto py-10 relative z-10 max-w-lg">
-            <div className="w-9 h-[3px] rounded-full bg-[#e6cdd0]" />
-            <div className="space-y-3">
-              <h1 className="text-4xl xl:text-[42px] font-display font-bold text-white tracking-tight leading-[1.1]">
-                Clínica Odontológica
-              </h1>
-              <p className="text-sm text-[#cbb5b8] leading-relaxed">
-                Ambiente integrado para atendimento clínico com {CLINIC_INFO.dentistName} ({CLINIC_INFO.dentistCro}), prontuário com odontograma digital, orçamentos, assinaturas e emissão de documentos em folha timbrada A4.
-              </p>
-            </div>
-
-            <div className="pt-6 border-t border-[#3a2b28] grid grid-cols-3 gap-5">
-              <div>
-                <p className="text-[11px] text-[#9e8487] font-medium">Prontuário</p>
-                <p className="text-xs font-bold text-white mt-1">Odontograma & Assinaturas</p>
-              </div>
-              <div>
-                <p className="text-[11px] text-[#9e8487] font-medium">Agenda</p>
-                <p className="text-xs font-bold text-white mt-1">WhatsApp & Retornos</p>
-              </div>
-              <div>
-                <p className="text-[11px] text-[#9e8487] font-medium">Documentos</p>
-                <p className="text-xs font-bold text-white mt-1">Folha de Rosto A4</p>
-              </div>
-            </div>
-          </div>
-
-          {/* Marca d'água geométrica sutil no canto inferior direito */}
-          <div className="pointer-events-none absolute right-10 bottom-20 w-44 h-44 border border-[#e6cdd0]/10 hidden xl:flex items-center justify-center">
-            <div className="w-24 h-24 rounded-full border border-[#e6cdd0]/10" />
-          </div>
-
-          {/* Rodapé técnico */}
-          <div className="pt-5 border-t border-[#3a2b28] flex items-center justify-between text-xs text-[#9e8487] relative z-10">
-            <div className="flex items-center gap-2">
-              <ShieldCheck className="w-4 h-4 text-[#e6cdd0]" />
-              <span>Sigilo Local · Lei 13.709/2018</span>
-            </div>
-            <span className="font-mono-tabular text-[11px] text-[#cbb5b8]">
-              {CLINIC_INFO.cityState} · {CLINIC_INFO.phone}
-            </span>
-          </div>
-        </aside>
-
-        {/* PAINEL DIREITO ROSÉ COM CARD CENTRAL DE ACESSO */}
-        <main className="flex-1 flex flex-col items-center justify-center p-4 sm:p-8 relative">
-          {/* Cabeçalho compacto no Mobile com Avatar */}
-          <div className="lg:hidden flex items-center justify-between w-full max-w-[430px] mb-5 px-1">
-            <div className="flex items-center gap-3">
-              <div className="w-11 h-11 rounded-xl bg-white border border-[var(--border-hairline)] p-1.5 shadow-xs flex items-center justify-center">
-                <img
-                  src={CLINIC_INFO.avatarUrl}
-                  alt={CLINIC_INFO.name}
-                  className="w-full h-full object-contain"
-                />
-              </div>
-              <div>
-                <h2 className="font-display font-bold text-base text-[var(--ink-primary)] leading-tight">
-                  {CLINIC_INFO.name}
-                </h2>
-                <p className="text-[11px] text-[var(--ink-secondary)]">
-                  {CLINIC_INFO.dentistName}
-                </p>
-              </div>
-            </div>
-            <span className="font-mono-tabular text-[11px] font-bold px-2.5 py-1 rounded-lg bg-white/80 border border-[var(--border-control)] text-[var(--accent-wine)]">
-              {SYSTEM_VERSION}
-            </span>
-          </div>
-
-          <div className="w-full max-w-[430px] bg-white rounded-2xl border border-[var(--border-hairline)] shadow-md p-6 sm:p-9 relative">
-            <div className="mb-5">
-              <span className="text-[11px] font-bold uppercase tracking-wider text-[#b45309]">
-                ACESSO RESTRITO
-              </span>
-              <h2 className="text-2xl sm:text-[26px] font-display font-bold text-[var(--ink-primary)] tracking-tight mt-1 mb-2">
-                Código de acesso
-              </h2>
-              <p className="text-xs sm:text-[13px] text-[var(--ink-secondary)] leading-relaxed">
-                Informe o código pessoal fornecido pelo administrador para acessar os módulos autorizados da clínica.
-              </p>
-            </div>
-
-            <form onSubmit={handleAccessCodeLogin} className="space-y-4">
-              <div>
-                <label className="block text-xs sm:text-[13px] font-semibold text-[var(--ink-primary)] mb-1.5">
-                  Código pessoal
-                </label>
-                <div className="relative flex items-center">
-                  <span className="absolute left-3.5 text-[var(--ink-muted)] pointer-events-none">
-                    <Key className="w-4 h-4 text-[#d97706]" />
-                  </span>
+                <label htmlFor="sttudio-password" className="block text-xs font-semibold mb-1.5">Senha</label>
+                <div className="relative">
                   <input
+                    id="sttudio-password"
                     type={showLoginPassword ? 'text' : 'password'}
                     autoComplete="current-password"
-                    autoFocus
                     required
-                    maxLength={16}
                     value={loginPassword}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setLoginPassword(val);
-                      setLoginError('');
-                    }}
-                    placeholder="• • • •"
-                    className={`w-full pl-10 pr-11 py-3.5 min-h-[48px] rounded-xl border text-[var(--ink-primary)] text-sm tracking-widest font-mono font-bold placeholder:text-[var(--ink-muted)] outline-none transition-all ${
-                      loginError
-                        ? 'border-rose-400 bg-rose-50/20 focus:border-rose-500'
-                        : 'border-[var(--border-control)] focus:border-[#d97706] focus:ring-2 focus:ring-[#d97706]/15'
-                    }`}
+                    onChange={(e) => { setLoginPassword(e.target.value); setLoginError(''); }}
+                    placeholder="Digite sua senha"
+                    className="w-full px-4 pr-12 py-3 min-h-[48px] rounded-xl border border-[var(--border-control)] text-sm outline-none focus:border-[#d97706] focus:ring-2 focus:ring-[#d97706]/15"
                   />
                   <button
                     type="button"
                     onClick={() => setShowLoginPassword(!showLoginPassword)}
-                    className="absolute right-2 p-2 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] transition-colors cursor-pointer"
-                    title={showLoginPassword ? 'Ocultar código' : 'Visualizar código digitado'}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 p-2 text-[var(--ink-muted)]"
+                    title={showLoginPassword ? 'Ocultar senha' : 'Mostrar senha'}
                   >
                     {showLoginPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
                 </div>
-                {loginError && <p className="text-xs text-rose-600 mt-2 font-medium">{loginError}</p>}
               </div>
+
+              {loginError && <p role="alert" className="text-xs text-rose-600 font-medium">{loginError}</p>}
 
               <button
                 type="submit"
                 disabled={isLoggingIn}
-                className="w-full mt-2 py-3.5 px-4 min-h-[48px] rounded-xl bg-[#111827] hover:bg-[#1f2937] disabled:opacity-60 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-sm active:scale-[0.99]"
+                className="w-full mt-2 py-3.5 px-4 min-h-[48px] rounded-xl bg-[#111827] hover:bg-[#1f2937] disabled:opacity-60 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors shadow-sm"
               >
-                <Key className="w-4 h-4 text-[#f59e0b]" />
+                <Lock className="w-4 h-4 text-[#f59e0b]" />
                 <span>{isLoggingIn ? 'Validando acesso...' : 'Entrar no sistema'}</span>
                 <ArrowRight className="w-4 h-4 text-white/70" />
               </button>
             </form>
 
-            <div className="mt-5 pt-4 border-t border-[var(--border-row)] space-y-3">
-              <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--ink-muted)] pt-1">
-                <span>Acesso individual protegido por código</span>
-                <span className="font-semibold text-[#b45309] tracking-wide">
-                  {CLINIC_INFO.name}
-                </span>
-              </div>
+            <div className="mt-5 pt-4 border-t border-[var(--border-row)] flex items-center justify-between text-[11px] text-[var(--ink-muted)]">
+              <span>Acesso individual protegido</span>
+              <span className="font-semibold text-[#b45309]">{CLINIC_INFO.name}</span>
             </div>
-
             <div className="mt-4 pt-3 border-t border-[var(--border-row)] flex justify-center">
               <PWAInstallButton variant="header" className="w-full justify-center" />
             </div>
           </div>
-
           <p className="mt-5 text-[11px] text-[var(--ink-secondary)] text-center">
             {CLINIC_INFO.address} · {CLINIC_INFO.email}
           </p>
