@@ -10,6 +10,12 @@ import {
   fetchAuditLogs,
   loadOrInitClinicWorkspace,
   loginWithGoogle,
+  loginWithEmailPassword,
+  registerWithEmailPassword,
+  resetPasswordByEmail,
+  sendPhoneVerificationCode,
+  confirmPhoneVerificationCode,
+  clearPhoneRecaptcha,
   logoutSession,
   executeDbOp
 } from './lib/api';
@@ -55,8 +61,8 @@ import {
   ShieldCheck,
   Lock,
   LogOut,
-  Key,
   Mail,
+  Phone,
   EyeOff,
   ArrowRight,
   RefreshCw
@@ -269,10 +275,17 @@ const getNextMonthKeys = (count, startMonth = '2027-01') => {
 export default function App() {
   const [authenticatedUser, setAuthenticatedUser] = useState(null);
   const [authChecking, setAuthChecking] = useState(true);
-  const [loginAccessCode, setLoginAccessCode] = useState('');
+  const [authMethod, setAuthMethod] = useState('google');
+  const [emailAuthMode, setEmailAuthMode] = useState('signin');
+  const [emailAuthForm, setEmailAuthForm] = useState({ name: '', email: '', password: '' });
+  const [showLoginPassword, setShowLoginPassword] = useState(false);
+  const [phoneInput, setPhoneInput] = useState('');
+  const [phoneSmsCode, setPhoneSmsCode] = useState('');
+  const [phoneConfirmation, setPhoneConfirmation] = useState(null);
   const [loginError, setLoginError] = useState('');
+  const [loginInfo, setLoginInfo] = useState('');
 
-  // Estado integralmente conectado ao PostgreSQL (Cloud SQL)
+  // Estado integralmente conectado ao Firebase Firestore
   const [clinicNameRemote, setClinicNameRemote] = useState(CLINIC_INFO.name);
   const [clinicProfile, setClinicProfile] = useState({
     clinicName: CLINIC_INFO.name,
@@ -296,25 +309,56 @@ export default function App() {
   const [isLoggingIn, setIsLoggingIn] = useState(false);
 
   const formatFriendlyAuthError = (errOrMsg) => {
+    const code = errOrMsg?.code || '';
     const raw = typeof errOrMsg === 'string' ? errOrMsg : errOrMsg?.message || '';
-    if (errOrMsg?.code === 'auth/popup-closed-by-user') {
+    if (code === 'auth/popup-closed-by-user') {
       return 'Janela de login fechada antes da confirmação.';
     }
-    if (errOrMsg?.code === 'auth/popup-blocked') {
+    if (code === 'auth/popup-blocked') {
       return 'Permita pop-ups no navegador para entrar com sua conta Google.';
+    }
+    if (code === 'auth/unauthorized-domain') {
+      return 'Domínio ainda não autorizado no Firebase Auth. Adicione este domínio em Authentication → Settings → Authorized domains.';
+    }
+    if (code === 'auth/invalid-credential' || code === 'auth/wrong-password' || code === 'auth/user-not-found') {
+      return 'E-mail ou senha inválidos.';
+    }
+    if (code === 'auth/invalid-email') {
+      return 'Informe um endereço de e-mail válido.';
+    }
+    if (code === 'auth/email-already-in-use') {
+      return 'Este e-mail já possui conta cadastrada. Use a aba "Entrar" ou recupere a senha.';
+    }
+    if (code === 'auth/weak-password') {
+      return 'A senha deve ter pelo menos 6 caracteres.';
+    }
+    if (code === 'auth/invalid-phone-number') {
+      return 'Número de telefone inválido. Informe com DDD (ex: (11) 99999-9999).';
+    }
+    if (code === 'auth/invalid-verification-code') {
+      return 'Código SMS incorreto. Confira os 6 dígitos e tente novamente.';
+    }
+    if (code === 'auth/code-expired') {
+      return 'O código SMS expirou. Solicite um novo código.';
+    }
+    if (code === 'auth/too-many-requests') {
+      return 'Muitas tentativas seguidas. Aguarde alguns instantes antes de tentar novamente.';
+    }
+    if (code === 'auth/operation-not-allowed') {
+      return 'Este provedor ainda não está ativado no Firebase Authentication do projeto app-sttudio.';
     }
     if (raw.startsWith('{') && raw.includes('"error"')) {
       try {
         const parsed = JSON.parse(raw);
         if (String(parsed.error || '').toLowerCase().includes('permission')) {
-          return 'Permissão insuficiente no banco de dados para validar este acesso. Tente novamente ou verifique se seu e-mail está autorizado.';
+          return 'Permissão insuficiente no banco de dados para validar este acesso. Verifique se as regras do Firestore estão publicadas e se sua conta está autorizada.';
         }
-        return parsed.error || 'Não foi possível validar sua conta Google.';
+        return parsed.error || 'Não foi possível validar sua conta.';
       } catch {
         // Fall through
       }
     }
-    return raw || 'Não foi possível validar sua conta Google.';
+    return raw || 'Não foi possível validar sua conta.';
   };
 
   useEffect(() => {
@@ -322,6 +366,7 @@ export default function App() {
       if (operator) {
         setAuthenticatedUser(operator);
         setLoginError('');
+        setLoginInfo('');
       } else {
         setAuthenticatedUser(null);
         if (error) setLoginError(formatFriendlyAuthError(error));
@@ -336,12 +381,108 @@ export default function App() {
   const handleGoogleLogin = async () => {
     if (isLoggingIn) return;
     setLoginError('');
+    setLoginInfo('');
     setIsLoggingIn(true);
     try {
       const serverOperator = await loginWithGoogle();
       setAuthenticatedUser(serverOperator);
-      setLoginAccessCode('');
       setLoginError('');
+      triggerToast(`Bem-vindo(a), ${serverOperator.name}`, 'success');
+    } catch (err) {
+      setLoginError(formatFriendlyAuthError(err));
+    } finally {
+      setIsLoggingIn(false);
+    }
+  };
+
+  const handleEmailAuthSubmit = async (e) => {
+    e.preventDefault();
+    if (isLoggingIn) return;
+    setLoginError('');
+    setLoginInfo('');
+
+    const cleanEmail = (emailAuthForm.email || '').trim().toLowerCase();
+    const cleanPassword = emailAuthForm.password || '';
+    const cleanName = (emailAuthForm.name || '').trim();
+
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      setLoginError('Informe um endereço de e-mail válido.');
+      return;
+    }
+
+    if (emailAuthMode === 'reset') {
+      setIsLoggingIn(true);
+      try {
+        await resetPasswordByEmail(cleanEmail);
+        setLoginInfo(`Enviamos um link de redefinição de senha para ${cleanEmail}.`);
+        setEmailAuthMode('signin');
+      } catch (err) {
+        setLoginError(formatFriendlyAuthError(err));
+      } finally {
+        setIsLoggingIn(false);
+      }
+      return;
+    }
+
+    if (cleanPassword.length < 6) {
+      setLoginError('A senha deve ter pelo menos 6 caracteres.');
+      return;
+    }
+
+    setIsLoggingIn(true);
+    try {
+      if (emailAuthMode === 'signup') {
+        await registerWithEmailPassword(cleanName, cleanEmail, cleanPassword);
+        setLoginInfo(
+          `Conta criada para ${cleanEmail}. Enviamos um link de confirmação para o seu e-mail — confirme-o e faça login abaixo.`
+        );
+        setEmailAuthMode('signin');
+        setEmailAuthForm((prev) => ({ ...prev, password: '' }));
+      } else {
+        const serverOperator = await loginWithEmailPassword(cleanEmail, cleanPassword);
+        setAuthenticatedUser(serverOperator);
+        setEmailAuthForm({ name: '', email: '', password: '' });
+        triggerToast(`Bem-vindo(a), ${serverOperator.name}`, 'success');
+      }
+    } catch (err) {
+      setLoginError(formatFriendlyAuthError(err));
+    } finally {
+      setIsLoggingIn(false);
+    }
+  };
+
+  const handleSendPhoneCode = async (e) => {
+    e.preventDefault();
+    if (isLoggingIn) return;
+    setLoginError('');
+    setLoginInfo('');
+    setIsLoggingIn(true);
+    try {
+      const result = await sendPhoneVerificationCode(phoneInput, 'recaptcha-container');
+      setPhoneConfirmation(result);
+      setPhoneSmsCode('');
+      setLoginInfo(`Código SMS enviado para ${result.phone}.`);
+    } catch (err) {
+      setLoginError(formatFriendlyAuthError(err));
+    } finally {
+      setIsLoggingIn(false);
+    }
+  };
+
+  const handleConfirmPhoneCode = async (e) => {
+    e.preventDefault();
+    if (isLoggingIn || !phoneConfirmation) return;
+    setLoginError('');
+    setLoginInfo('');
+    setIsLoggingIn(true);
+    try {
+      const serverOperator = await confirmPhoneVerificationCode(
+        phoneConfirmation.confirmationResult,
+        phoneSmsCode
+      );
+      setAuthenticatedUser(serverOperator);
+      setPhoneConfirmation(null);
+      setPhoneSmsCode('');
       triggerToast(`Bem-vindo(a), ${serverOperator.name}`, 'success');
     } catch (err) {
       setLoginError(formatFriendlyAuthError(err));
@@ -353,7 +494,10 @@ export default function App() {
   const handleLogout = async () => {
     await logoutSession();
     setAuthenticatedUser(null);
+    setPhoneConfirmation(null);
+    setPhoneSmsCode('');
     setLoginError('');
+    setLoginInfo('');
     triggerToast('Sessão encerrada com segurança.', 'info');
   };
 
@@ -413,24 +557,14 @@ export default function App() {
   const [users, setUsers] = useState(() => ensureBuiltInUsers(initial.users || DEFAULT_USERS_LIST));
   const [showNewUserModal, setShowNewUserModal] = useState(false);
   const [editingUserId, setEditingUserId] = useState(null);
-  const [showUserModalCode, setShowUserModalCode] = useState(false);
   const [userModalError, setUserModalError] = useState('');
   const [newUserForm, setNewUserForm] = useState({
     name: '',
     email: '',
-    password: '',
+    phone: '',
     role: 'Dentista / Médico',
     modules: ['dashboard', 'agenda', 'patients']
   });
-  const [showPasswordModal, setShowPasswordModal] = useState(false);
-  const [passwordForm, setPasswordForm] = useState({
-    userId: '',
-    newCode: '',
-    confirmCode: ''
-  });
-  const [showNewPassword, setShowNewPassword] = useState(false);
-  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
-  const [passwordModalError, setPasswordModalError] = useState('');
   const [lgpdSubTab, setLgpdSubTab] = useState('policy');
   const [systemLgpdAcceptance, setSystemLgpdAcceptance] = useState({
     accepted: false,
@@ -443,13 +577,20 @@ export default function App() {
     e.preventDefault();
     const cleanName = (newUserForm.name || '').trim();
     const cleanEmail = (newUserForm.email || '').trim().toLowerCase();
+    const cleanPhone = (newUserForm.phone || '').trim();
+    const phoneDigits = cleanPhone.replace(/\D/g, '');
     if (!cleanName) {
       setUserModalError('Preencha o nome completo do usuário.');
       triggerToast('Preencha o nome do usuário.', 'error');
       return;
     }
-    if (!cleanEmail || !cleanEmail.includes('@')) {
-      setUserModalError('Informe um e-mail válido para acesso.');
+    if ((!cleanEmail || !cleanEmail.includes('@')) && phoneDigits.length < 8) {
+      setUserModalError('Informe um e-mail válido ou um número de telefone com DDD.');
+      triggerToast('Informe um e-mail ou telefone válido.', 'error');
+      return;
+    }
+    if (cleanEmail && !cleanEmail.includes('@')) {
+      setUserModalError('Informe um e-mail válido.');
       triggerToast('Informe um e-mail válido.', 'error');
       return;
     }
@@ -459,11 +600,9 @@ export default function App() {
       return;
     }
 
-    const cleanPassword = (newUserForm.password || '').trim();
-
-    const duplicateEmail = users.find(
-      (u) => u.id !== editingUserId && (u.email || '').trim().toLowerCase() === cleanEmail
-    );
+    const duplicateEmail = cleanEmail
+      ? users.find((u) => u.id !== editingUserId && (u.email || '').trim().toLowerCase() === cleanEmail)
+      : null;
     if (duplicateEmail) {
       setUserModalError(`Este e-mail já está em uso por ${duplicateEmail.name}.`);
       triggerToast('E-mail já cadastrado para outro usuário.', 'error');
@@ -479,7 +618,8 @@ export default function App() {
         id: editingUserId,
         name: cleanName,
         email: cleanEmail,
-        hasPassword: Boolean(cleanPassword || existingUser?.hasPassword),
+        phone: cleanPhone,
+        hasPassword: true,
         role: newUserForm.role,
         modules: newUserForm.modules
       };
@@ -495,8 +635,9 @@ export default function App() {
                 ...ac,
                 userName: cleanName,
                 email: cleanEmail,
+                phone: cleanPhone,
                 role: newUserForm.role,
-                hasPassword: Boolean(cleanPassword || existingUser?.hasPassword),
+                hasPassword: true,
                 modules: newUserForm.modules
               }
             : ac
@@ -511,7 +652,7 @@ export default function App() {
               id: editingUserId,
               name: cleanName,
               email: cleanEmail,
-              ...(cleanPassword ? { password: cleanPassword } : {}),
+              phone: cleanPhone,
               role: newUserForm.role,
               modules: newUserForm.modules
             }
@@ -528,17 +669,17 @@ export default function App() {
           id: editingUserId,
           name: cleanName,
           email: cleanEmail,
+          phone: cleanPhone,
           role: newUserForm.role,
           modules: newUserForm.modules
         });
       }
       setEditingUserId(null);
       setShowNewUserModal(false);
-      setShowUserModalCode(false);
       setNewUserForm({
         name: '',
         email: '',
-        password: '',
+        phone: '',
         role: 'Dentista / Médico',
         modules: ['dashboard', 'agenda', 'patients']
       });
@@ -549,6 +690,7 @@ export default function App() {
         id: createdId,
         name: cleanName,
         email: cleanEmail,
+        phone: cleanPhone,
         hasPassword: true,
         role: newUserForm.role,
         modules: newUserForm.modules
@@ -561,6 +703,7 @@ export default function App() {
           userId: createdId,
           userName: cleanName,
           email: cleanEmail,
+          phone: cleanPhone,
           role: newUserForm.role,
           hasPassword: true,
           modules: newUserForm.modules,
@@ -577,7 +720,7 @@ export default function App() {
               id: createdId,
               name: cleanName,
               email: cleanEmail,
-              password: cleanPassword,
+              phone: cleanPhone,
               role: newUserForm.role,
               modules: newUserForm.modules
             }
@@ -585,80 +728,15 @@ export default function App() {
         }
       ]);
       setShowNewUserModal(false);
-      setShowUserModalCode(false);
       setNewUserForm({
         name: '',
         email: '',
-        password: '',
+        phone: '',
         role: 'Dentista / Médico',
         modules: ['dashboard', 'agenda', 'patients']
       });
-      triggerToast(`Usuário ${cleanName} (${cleanEmail}) liberado para acesso!`);
+      triggerToast(`Usuário ${cleanName} liberado para acesso online!`);
     }
-  };
-
-  const openPasswordModal = (targetUserId = '') => {
-    const matchedCurrent =
-      users.find((u) => u.id === targetUserId) ||
-      users.find((u) => authenticatedUser?.id && u.id === authenticatedUser.id) ||
-      users.find((u) => authenticatedUser?.name && u.name === authenticatedUser.name) ||
-      users[0];
-    setPasswordForm({
-      userId: matchedCurrent?.id || '',
-      newCode: '',
-      confirmCode: ''
-    });
-    setShowNewPassword(false);
-    setShowConfirmPassword(false);
-    setPasswordModalError('');
-    setShowPasswordModal(true);
-  };
-
-  const handleChangePassword = (e) => {
-    e.preventDefault();
-    const targetUser = users.find((u) => u.id === passwordForm.userId);
-    if (!targetUser) {
-      setPasswordModalError('Selecione o usuário que terá a senha alterada.');
-      return;
-    }
-    const nextPassword = (passwordForm.newCode || '').trim();
-    const confirmPassword = (passwordForm.confirmCode || '').trim();
-    if (nextPassword.length < 4 || nextPassword.length > 64) {
-      setPasswordModalError('A nova senha deve ter entre 4 e 64 caracteres.');
-      return;
-    }
-    if (nextPassword !== confirmPassword) {
-      setPasswordModalError('A confirmação da senha não confere.');
-      return;
-    }
-
-    setUsers((prev) =>
-      prev.map((u) => (u.id === targetUser.id ? { ...u, hasPassword: true } : u))
-    );
-    setAccessCodes((prev) =>
-      prev.map((ac) => (ac.userId === targetUser.id ? { ...ac, hasPassword: true } : ac))
-    );
-    queueCloudOps([
-      {
-        type: 'saveUser',
-        label: 'Alterar senha',
-        args: [
-          {
-            id: targetUser.id,
-            name: targetUser.name,
-            email: targetUser.email,
-            password: nextPassword,
-            role: targetUser.role,
-            modules: targetUser.modules
-          }
-        ]
-      }
-    ]);
-
-    setShowPasswordModal(false);
-    setPasswordForm({ userId: '', newCode: '', confirmCode: '' });
-    setPasswordModalError('');
-    triggerToast(`Senha de acesso de ${targetUser.name} alterada com sucesso!`, 'success');
   };
 
   const handleToggleAccessCodeActive = (usr) => {
@@ -2667,12 +2745,63 @@ export default function App() {
           </div>
 
           <div className="bg-white rounded-2xl border border-[var(--border-hairline)] shadow-md p-6 sm:p-9">
-            <div className="mb-6">
+            <div className="mb-5">
               <span className="text-[11px] font-bold uppercase tracking-wider text-[#722637]">Acesso online seguro</span>
               <h2 className="text-2xl font-display font-bold tracking-tight mt-1 mb-2">Entrar no STTUDIO</h2>
               <p className="text-sm text-[var(--ink-secondary)]">
-                Autentique-se com sua conta Google autorizada para sincronizar prontuários e agenda em tempo real.
+                Autentique-se via Google, E-mail/senha ou Telefone (SMS) para sincronizar prontuários e agenda em tempo real.
               </p>
+            </div>
+
+            <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] mb-5">
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthMethod('google');
+                  setLoginError('');
+                  setLoginInfo('');
+                }}
+                className={`py-2 px-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                  authMethod === 'google'
+                    ? 'bg-white text-[#722637] shadow-2xs border border-[var(--border-hairline)]'
+                    : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+                }`}
+              >
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span>Google</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthMethod('email');
+                  setLoginError('');
+                  setLoginInfo('');
+                }}
+                className={`py-2 px-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                  authMethod === 'email'
+                    ? 'bg-white text-[#722637] shadow-2xs border border-[var(--border-hairline)]'
+                    : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+                }`}
+              >
+                <Mail className="w-3.5 h-3.5" />
+                <span>E-mail</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthMethod('phone');
+                  setLoginError('');
+                  setLoginInfo('');
+                }}
+                className={`py-2 px-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                  authMethod === 'phone'
+                    ? 'bg-white text-[#722637] shadow-2xs border border-[var(--border-hairline)]'
+                    : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+                }`}
+              >
+                <Phone className="w-3.5 h-3.5" />
+                <span>Telefone</span>
+              </button>
             </div>
 
             <div className="space-y-4">
@@ -2682,20 +2811,244 @@ export default function App() {
                 </div>
               )}
 
-              <button
-                type="button"
-                onClick={handleGoogleLogin}
-                disabled={isLoggingIn}
-                className="w-full py-3.5 px-4 min-h-[48px] rounded-xl bg-[#261c1a] hover:bg-[#3a2b28] disabled:opacity-60 text-white font-semibold text-sm flex items-center justify-center gap-2.5 transition-colors shadow-sm cursor-pointer"
-              >
-                {isLoggingIn ? (
-                  <RefreshCw className="w-4 h-4 text-[#e6cdd0] animate-spin" />
+              {loginInfo && (
+                <div role="status" className="text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl p-3 font-medium break-words overflow-hidden leading-relaxed">
+                  {loginInfo}
+                </div>
+              )}
+
+              {authMethod === 'google' && (
+                <button
+                  type="button"
+                  onClick={handleGoogleLogin}
+                  disabled={isLoggingIn}
+                  className="w-full py-3.5 px-4 min-h-[48px] rounded-xl bg-[#261c1a] hover:bg-[#3a2b28] disabled:opacity-60 text-white font-semibold text-sm flex items-center justify-center gap-2.5 transition-colors shadow-sm cursor-pointer"
+                >
+                  {isLoggingIn ? (
+                    <RefreshCw className="w-4 h-4 text-[#e6cdd0] animate-spin" />
+                  ) : (
+                    <ShieldCheck className="w-4 h-4 text-[#e6cdd0]" />
+                  )}
+                  <span>{isLoggingIn ? 'Validando conta online...' : 'Entrar com Google'}</span>
+                  <ArrowRight className="w-4 h-4 text-white/70" />
+                </button>
+              )}
+
+              {authMethod === 'email' && (
+                <form onSubmit={handleEmailAuthSubmit} className="space-y-3">
+                  {emailAuthMode === 'signup' && (
+                    <div>
+                      <label className="block text-xs font-bold text-[var(--ink-secondary)] mb-1">Nome Completo</label>
+                      <input
+                        type="text"
+                        required
+                        value={emailAuthForm.name}
+                        onChange={(e) => {
+                          setEmailAuthForm((p) => ({ ...p, name: e.target.value }));
+                          setLoginError('');
+                        }}
+                        placeholder="Seu nome completo"
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-[var(--border-control)] text-sm outline-none focus:border-[#722637]"
+                      />
+                    </div>
+                  )}
+
+                  <div>
+                    <label className="block text-xs font-bold text-[var(--ink-secondary)] mb-1">E-mail autorizado</label>
+                    <input
+                      type="email"
+                      required
+                      autoComplete="email"
+                      value={emailAuthForm.email}
+                      onChange={(e) => {
+                        setEmailAuthForm((p) => ({ ...p, email: e.target.value }));
+                        setLoginError('');
+                      }}
+                      placeholder="seu@email.com"
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-[var(--border-control)] text-sm outline-none focus:border-[#722637]"
+                    />
+                  </div>
+
+                  {emailAuthMode !== 'reset' && (
+                    <div>
+                      <label className="block text-xs font-bold text-[var(--ink-secondary)] mb-1">Senha</label>
+                      <div className="relative flex items-center">
+                        <input
+                          type={showLoginPassword ? 'text' : 'password'}
+                          required
+                          minLength={6}
+                          autoComplete={emailAuthMode === 'signup' ? 'new-password' : 'current-password'}
+                          value={emailAuthForm.password}
+                          onChange={(e) => {
+                            setEmailAuthForm((p) => ({ ...p, password: e.target.value }));
+                            setLoginError('');
+                          }}
+                          placeholder="Mínimo 6 caracteres"
+                          className="w-full pl-3.5 pr-10 py-2.5 rounded-xl border border-[var(--border-control)] text-sm outline-none focus:border-[#722637]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowLoginPassword((v) => !v)}
+                          className="absolute right-2.5 p-1.5 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+                          title={showLoginPassword ? 'Ocultar senha' : 'Mostrar senha'}
+                        >
+                          {showLoginPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={isLoggingIn}
+                    className="w-full py-3.5 px-4 min-h-[46px] rounded-xl bg-[#261c1a] hover:bg-[#3a2b28] disabled:opacity-60 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors shadow-sm cursor-pointer"
+                  >
+                    {isLoggingIn ? (
+                      <RefreshCw className="w-4 h-4 text-[#e6cdd0] animate-spin" />
+                    ) : (
+                      <Mail className="w-4 h-4 text-[#e6cdd0]" />
+                    )}
+                    <span>
+                      {isLoggingIn
+                        ? 'Processando...'
+                        : emailAuthMode === 'signup'
+                          ? 'Criar conta com e-mail'
+                          : emailAuthMode === 'reset'
+                            ? 'Enviar link de recuperação'
+                            : 'Entrar com E-mail'}
+                    </span>
+                  </button>
+
+                  <div className="flex items-center justify-between text-xs pt-1">
+                    {emailAuthMode === 'signin' ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEmailAuthMode('signup');
+                            setLoginError('');
+                            setLoginInfo('');
+                          }}
+                          className="font-semibold text-[#722637] hover:underline cursor-pointer"
+                        >
+                          Criar conta
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEmailAuthMode('reset');
+                            setLoginError('');
+                            setLoginInfo('');
+                          }}
+                          className="text-[var(--ink-secondary)] hover:text-[#722637] hover:underline cursor-pointer"
+                        >
+                          Esqueci a senha
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEmailAuthMode('signin');
+                          setLoginError('');
+                          setLoginInfo('');
+                        }}
+                        className="font-semibold text-[#722637] hover:underline cursor-pointer"
+                      >
+                        Já tenho conta — Entrar
+                      </button>
+                    )}
+                  </div>
+                </form>
+              )}
+
+              {authMethod === 'phone' && (
+                !phoneConfirmation ? (
+                  <form onSubmit={handleSendPhoneCode} className="space-y-3">
+                    <div>
+                      <label className="block text-xs font-bold text-[var(--ink-secondary)] mb-1">
+                        Telefone cadastrado (com DDD)
+                      </label>
+                      <input
+                        type="tel"
+                        required
+                        autoComplete="tel"
+                        value={phoneInput}
+                        onChange={(e) => {
+                          setPhoneInput(e.target.value);
+                          setLoginError('');
+                        }}
+                        placeholder="(11) 99999-9999 ou +5511999999999"
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-[var(--border-control)] text-sm outline-none focus:border-[#722637]"
+                      />
+                      <p className="text-[11px] text-[var(--ink-muted)] mt-1">
+                        O telefone deve estar previamente liberado em Usuários & Acessos.
+                      </p>
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={isLoggingIn}
+                      className="w-full py-3.5 px-4 min-h-[46px] rounded-xl bg-[#261c1a] hover:bg-[#3a2b28] disabled:opacity-60 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors shadow-sm cursor-pointer"
+                    >
+                      {isLoggingIn ? (
+                        <RefreshCw className="w-4 h-4 text-[#e6cdd0] animate-spin" />
+                      ) : (
+                        <Phone className="w-4 h-4 text-[#e6cdd0]" />
+                      )}
+                      <span>{isLoggingIn ? 'Enviando SMS...' : 'Enviar código SMS'}</span>
+                    </button>
+                  </form>
                 ) : (
-                  <ShieldCheck className="w-4 h-4 text-[#e6cdd0]" />
-                )}
-                <span>{isLoggingIn ? 'Validando conta online...' : 'Entrar com Google'}</span>
-                <ArrowRight className="w-4 h-4 text-white/70" />
-              </button>
+                  <form onSubmit={handleConfirmPhoneCode} className="space-y-3">
+                    <div>
+                      <label className="block text-xs font-bold text-[var(--ink-secondary)] mb-1">
+                        Código SMS enviado para {phoneConfirmation.phone}
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={6}
+                        required
+                        autoFocus
+                        value={phoneSmsCode}
+                        onChange={(e) => {
+                          setPhoneSmsCode(e.target.value.replace(/\D/g, ''));
+                          setLoginError('');
+                        }}
+                        placeholder="000000"
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-[var(--border-control)] text-center font-mono-tabular tracking-[0.35em] text-base font-bold outline-none focus:border-[#722637]"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={isLoggingIn}
+                      className="w-full py-3.5 px-4 min-h-[46px] rounded-xl bg-[#261c1a] hover:bg-[#3a2b28] disabled:opacity-60 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors shadow-sm cursor-pointer"
+                    >
+                      {isLoggingIn ? (
+                        <RefreshCw className="w-4 h-4 text-[#e6cdd0] animate-spin" />
+                      ) : (
+                        <Check className="w-4 h-4 text-[#e6cdd0]" />
+                      )}
+                      <span>{isLoggingIn ? 'Validando...' : 'Confirmar código'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        clearPhoneRecaptcha();
+                        setPhoneConfirmation(null);
+                        setPhoneSmsCode('');
+                        setLoginError('');
+                        setLoginInfo('');
+                      }}
+                      className="w-full text-xs font-semibold text-[#722637] hover:underline cursor-pointer py-1"
+                    >
+                      Alterar número de telefone
+                    </button>
+                  </form>
+                )
+              )}
+
+              <div id="recaptcha-container" />
             </div>
 
             <div className="mt-5 pt-4 border-t border-[var(--border-row)] flex items-center justify-between text-[11px] text-[var(--ink-muted)]">
@@ -5736,28 +6089,19 @@ export default function App() {
                     Gerenciamento de Usuários e Permissões
                   </h2>
                   <p className="text-xs sm:text-sm text-[var(--ink-secondary)]">
-                    Cadastre colaboradores com e-mail e senha de acesso, defina permissões e atualize senhas no banco de dados.
+                    Libere colaboradores por e-mail (Google ou E-mail/Senha) ou telefone (SMS) e defina os módulos autorizados.
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2.5 self-start">
                   <button
                     type="button"
-                    onClick={() => openPasswordModal()}
-                    className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[42px] rounded-xl bg-white border border-[var(--border-control)] hover:border-[#722637] text-[var(--ink-primary)] hover:text-[#722637] text-sm font-semibold shadow-2xs cursor-pointer transition-colors"
-                  >
-                    <Key className="w-4 h-4" />
-                    Trocar Senha
-                  </button>
-                  <button
-                    type="button"
                     onClick={() => {
                       setEditingUserId(null);
                       setUserModalError('');
-                      setShowUserModalCode(false);
                       setNewUserForm({
                         name: '',
                         email: '',
-                        password: '',
+                        phone: '',
                         role: 'Dentista / Médico',
                         modules: ['dashboard', 'agenda', 'patients']
                       });
@@ -5776,16 +6120,15 @@ export default function App() {
                   <table className="w-full min-w-[760px] text-left border-collapse">
                     <thead>
                       <tr className="border-b border-[var(--border-hairline)] text-[11px] font-semibold text-[var(--ink-muted)] uppercase tracking-wider bg-[var(--bg-subtle)]">
-                        <th className="p-4">Colaborador / E-mail</th>
+                        <th className="p-4">Colaborador / Credenciais</th>
                         <th className="p-4">Função / Perfil</th>
-                        <th className="p-4">Credencial de Acesso</th>
+                        <th className="p-4">Status de Acesso</th>
                         <th className="p-4">Módulos com Acesso Autorizado</th>
                         <th className="p-4 text-right">Ações</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[var(--border-row)] text-sm">
                       {users.map((usr) => {
-                        const hasPassword = Boolean(usr.hasPassword);
                         const isProtectedAdmin = usr.id === 'usr-admin' || usr.id === 'usr-1';
                         const isCurrentOperator = Boolean(
                           authenticatedUser &&
@@ -5821,6 +6164,11 @@ export default function App() {
                                   {usr.email}
                                 </p>
                               )}
+                              {usr.phone && (
+                                <p className="text-xs font-normal text-[var(--ink-muted)] mt-0.5 font-mono-tabular">
+                                  {usr.phone}
+                                </p>
+                              )}
                             </td>
                             <td className="p-4">
                               <span className="px-2.5 py-1 rounded-full bg-[#f8eff0] text-[#722637] text-xs font-bold whitespace-nowrap">
@@ -5832,27 +6180,12 @@ export default function App() {
                                 <div className="flex flex-wrap items-center gap-2">
                                   <span
                                     className={`inline-flex items-center gap-1 text-xs font-semibold ${
-                                      !isCodeActive
-                                        ? 'text-rose-700'
-                                        : hasPassword
-                                          ? 'text-emerald-700'
-                                          : 'text-amber-700'
+                                      isCodeActive ? 'text-emerald-700' : 'text-rose-700'
                                     }`}
                                   >
                                     <Lock className="w-3.5 h-3.5" />
-                                    {!isCodeActive
-                                      ? 'Acesso bloqueado'
-                                      : hasPassword
-                                        ? 'Senha cadastrada no banco'
-                                        : 'Sem senha'}
+                                    {isCodeActive ? 'Acesso online liberado' : 'Acesso bloqueado'}
                                   </span>
-                                  <button
-                                    type="button"
-                                    onClick={() => openPasswordModal(usr.id)}
-                                    className="text-xs font-bold text-[#722637] hover:underline cursor-pointer"
-                                  >
-                                    {hasPassword ? 'Trocar senha' : 'Definir senha'}
-                                  </button>
                                   {!isProtectedAdmin && !isCurrentOperator && (
                                     <button
                                       type="button"
@@ -5902,22 +6235,13 @@ export default function App() {
                             <td className="p-4 text-right whitespace-nowrap">
                               <button
                                 type="button"
-                                onClick={() => openPasswordModal(usr.id)}
-                                className="p-2 rounded-lg text-[var(--ink-secondary)] hover:text-[#722637] hover:bg-[#f8eff0] mr-1 cursor-pointer"
-                                title="Trocar senha de acesso"
-                              >
-                                <Key className="w-4 h-4" />
-                              </button>
-                              <button
-                                type="button"
                                 onClick={() => {
                                   setEditingUserId(usr.id);
                                   setUserModalError('');
-                                  setShowUserModalCode(false);
                                   setNewUserForm({
                                     name: usr.name,
                                     email: usr.email || '',
-                                    password: '',
+                                    phone: usr.phone || '',
                                     role: usr.role,
                                     modules: usr.modules || []
                                   });
@@ -5983,10 +6307,9 @@ export default function App() {
                         />
                       </div>
                       <div>
-                        <label className="block text-xs font-bold text-[var(--ink-secondary)] mb-1">E-mail de Acesso *</label>
+                        <label className="block text-xs font-bold text-[var(--ink-secondary)] mb-1">E-mail (Google ou E-mail/Senha)</label>
                         <input
                           type="email"
-                          required
                           value={newUserForm.email || ''}
                           onChange={(e) => {
                             setNewUserForm(p => ({ ...p, email: e.target.value }));
@@ -5996,8 +6319,21 @@ export default function App() {
                           className="w-full px-3.5 py-2.5 rounded-xl border border-[var(--border-control)] text-sm outline-none focus:border-[#722637]"
                         />
                       </div>
+                      <div>
+                        <label className="block text-xs font-bold text-[var(--ink-secondary)] mb-1">Telefone (Login por SMS - Opcional)</label>
+                        <input
+                          type="tel"
+                          value={newUserForm.phone || ''}
+                          onChange={(e) => {
+                            setNewUserForm(p => ({ ...p, phone: e.target.value }));
+                            setUserModalError('');
+                          }}
+                          placeholder="(11) 99999-9999"
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-[var(--border-control)] text-sm outline-none focus:border-[#722637]"
+                        />
+                      </div>
                       <div className="rounded-xl bg-[#fdf9fa] border border-[var(--border-hairline)] p-3 text-xs text-[var(--ink-secondary)]">
-                        O acesso deste colaborador será liberado automaticamente assim que ele entrar com o e-mail Google informado acima.
+                        O acesso será liberado automaticamente quando o colaborador autenticar via Google, E-mail/Senha ou Telefone SMS correspondente.
                       </div>
                       <div>
                         <label className="block text-xs font-bold text-[var(--ink-secondary)] mb-1">Perfil / Função</label>
@@ -6073,137 +6409,6 @@ export default function App() {
                         className="px-5 py-2.5 rounded-xl bg-[#722637] hover:bg-[#5a1d2b] text-white text-sm font-bold cursor-pointer"
                       >
                         {editingUserId ? 'Salvar Alterações' : 'Liberar Acesso'}
-                      </button>
-                    </div>
-                  </form>
-                </div>
-              )}
-
-              {/* MODAL TROCAR SENHA DE ACESSO */}
-              {showPasswordModal && (
-                <div className="fixed inset-0 z-50 bg-[#1b1312]/70 backdrop-blur-xs flex items-center justify-center p-4">
-                  <form onSubmit={handleChangePassword} className="bg-white rounded-2xl max-w-md w-full p-5 sm:p-6 shadow-2xl space-y-4 border border-[var(--border-hairline)]">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2.5">
-                        <div className="w-9 h-9 rounded-xl bg-[#f8eff0] text-[#722637] flex items-center justify-center">
-                          <Key className="w-4 h-4" />
-                        </div>
-                        <div>
-                          <h3 className="font-display font-bold text-lg text-[var(--ink-primary)]">
-                            Trocar Senha de Acesso
-                          </h3>
-                          <p className="text-xs text-[var(--ink-secondary)]">
-                            Atualize a senha utilizada para entrar com e-mail no sistema.
-                          </p>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowPasswordModal(false);
-                          setPasswordModalError('');
-                        }}
-                        className="p-1.5 rounded-lg text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
-                      >
-                        <X className="w-5 h-5" />
-                      </button>
-                    </div>
-
-                    <div className="space-y-3">
-                      <div>
-                        <label className="block text-xs font-bold text-[var(--ink-secondary)] mb-1">Usuário *</label>
-                        <select
-                          value={passwordForm.userId}
-                          onChange={(e) => {
-                            setPasswordForm(p => ({ ...p, userId: e.target.value }));
-                            setPasswordModalError('');
-                          }}
-                          className="w-full px-3.5 py-2.5 rounded-xl border border-[var(--border-control)] text-sm bg-white outline-none focus:border-[#722637]"
-                        >
-                          {users.map((u) => (
-                            <option key={u.id} value={u.id}>
-                              {u.name} {u.email ? `(${u.email})` : `(${u.role})`}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-
-                      <div>
-                        <label className="block text-xs font-bold text-[var(--ink-secondary)] mb-1">Nova Senha *</label>
-                        <div className="relative flex items-center">
-                          <input
-                            type={showNewPassword ? 'text' : 'password'}
-                            required
-                            maxLength={64}
-                            autoFocus
-                            value={passwordForm.newCode}
-                            onChange={(e) => {
-                              setPasswordForm(p => ({ ...p, newCode: e.target.value }));
-                              setPasswordModalError('');
-                            }}
-                            placeholder="Mínimo 4 caracteres"
-                            className="w-full pl-3.5 pr-10 py-2.5 rounded-xl border border-[var(--border-control)] text-sm outline-none focus:border-[#722637]"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => setShowNewPassword((v) => !v)}
-                            className="absolute right-2.5 p-1.5 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
-                            title={showNewPassword ? 'Ocultar senha' : 'Mostrar senha'}
-                          >
-                            {showNewPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                          </button>
-                        </div>
-                      </div>
-
-                      <div>
-                        <label className="block text-xs font-bold text-[var(--ink-secondary)] mb-1">Confirmar Nova Senha *</label>
-                        <div className="relative flex items-center">
-                          <input
-                            type={showConfirmPassword ? 'text' : 'password'}
-                            required
-                            maxLength={64}
-                            value={passwordForm.confirmCode}
-                            onChange={(e) => {
-                              setPasswordForm(p => ({ ...p, confirmCode: e.target.value }));
-                              setPasswordModalError('');
-                            }}
-                            placeholder="Repita a nova senha"
-                            className="w-full pl-3.5 pr-10 py-2.5 rounded-xl border border-[var(--border-control)] text-sm outline-none focus:border-[#722637]"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => setShowConfirmPassword((v) => !v)}
-                            className="absolute right-2.5 p-1.5 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
-                            title={showConfirmPassword ? 'Ocultar senha' : 'Mostrar senha'}
-                          >
-                            {showConfirmPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                          </button>
-                        </div>
-                      </div>
-
-                      {passwordModalError && (
-                        <p className="text-xs font-semibold text-rose-600 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">
-                          {passwordModalError}
-                        </p>
-                      )}
-                    </div>
-
-                    <div className="flex justify-end gap-2 pt-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowPasswordModal(false);
-                          setPasswordModalError('');
-                        }}
-                        className="px-4 py-2.5 rounded-xl bg-[var(--bg-subtle)] text-[var(--ink-secondary)] text-sm font-semibold cursor-pointer"
-                      >
-                        Cancelar
-                      </button>
-                      <button
-                        type="submit"
-                        className="px-5 py-2.5 rounded-xl bg-[#722637] hover:bg-[#5a1d2b] text-white text-sm font-bold cursor-pointer"
-                      >
-                        Salvar Senha
                       </button>
                     </div>
                   </form>

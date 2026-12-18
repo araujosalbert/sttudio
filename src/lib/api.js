@@ -1,7 +1,14 @@
 import {
+  createUserWithEmailAndPassword,
   onAuthStateChanged,
+  RecaptchaVerifier,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signInWithPhoneNumber,
   signInWithPopup,
   signOut,
+  updateProfile,
 } from 'firebase/auth';
 import {
   collection,
@@ -88,13 +95,45 @@ function isBootstrappedEmail(email) {
   return BOOTSTRAPPED_ADMIN_EMAILS.includes(String(email || '').trim().toLowerCase());
 }
 
-async function computeEmailHash(email) {
-  const normalized = String(email || '').trim().toLowerCase();
+export function normalizePhoneE164(raw) {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('+')) {
+    const digits = trimmed.replace(/\D/g, '');
+    return digits.length >= 8 && digits.length <= 15 ? `+${digits}` : '';
+  }
+  let digits = trimmed.replace(/\D/g, '');
+  if (!digits) return '';
+  // Strip international prefix 00
+  if (digits.startsWith('00')) {
+    digits = digits.slice(2);
+  }
+  // Brazilian local numbers (10 or 11 digits) default to +55
+  if (digits.length === 10 || digits.length === 11) {
+    return `+55${digits}`;
+  }
+  // Leading 55 with 12-13 digits
+  if ((digits.length === 12 || digits.length === 13) && digits.startsWith('55')) {
+    return `+${digits}`;
+  }
+  return digits.length >= 8 && digits.length <= 15 ? `+${digits}` : '';
+}
+
+async function computeSha256Hex(value) {
+  const normalized = String(value || '').trim();
   const encoded = new globalThis.TextEncoder().encode(normalized);
   const digest = await globalThis.crypto.subtle.digest('SHA-256', encoded);
   return Array.from(new Uint8Array(digest))
     .map((b) => b.toString(16).padStart(2, '0'))
     .join('');
+}
+
+async function computeEmailHash(email) {
+  return computeSha256Hex(String(email || '').trim().toLowerCase());
+}
+
+async function computePhoneHash(phone) {
+  return computeSha256Hex(normalizePhoneE164(phone));
 }
 
 function timestampToIso(ts) {
@@ -147,12 +186,13 @@ async function recordAuditLog(entry, actor) {
 const inFlightProvision = new Map();
 let inFlightWorkspace = null;
 
-function mapMemberDocToOperator(data, uid, fallbackName, fallbackEmail) {
+function mapMemberDocToOperator(data, uid, fallbackName, fallbackEmail, fallbackPhone = '') {
   return {
     id: data.userId || uid,
     uid,
     name: data.name || fallbackName,
     email: data.email || fallbackEmail,
+    phone: data.phone || fallbackPhone,
     role: data.role || 'Operador',
     modules: clampModules(data.modules),
   };
@@ -160,16 +200,24 @@ function mapMemberDocToOperator(data, uid, fallbackName, fallbackEmail) {
 
 async function resolveOrProvisionOperatorInner(fbUser) {
   if (!fbUser) return null;
-  if (!fbUser.emailVerified) {
-    const err = new Error('Seu e-mail do Google precisa estar verificado para acessar o sistema.');
+
+  const uid = fbUser.uid;
+  const email = String(fbUser.email || '').trim().toLowerCase();
+  const phone = normalizePhoneE164(fbUser.phoneNumber || '');
+
+  if (!phone && !fbUser.emailVerified) {
+    const err = new Error(
+      'Confirme seu e-mail pelo link enviado para sua caixa de entrada antes de acessar o sistema.'
+    );
     err.code = 'EMAIL_NOT_VERIFIED';
     throw err;
   }
 
-  const uid = fbUser.uid;
-  const email = String(fbUser.email || '').trim().toLowerCase();
   const displayName = clampStr(
-    String(fbUser.displayName || '').trim() || email.split('@')[0] || 'Operador',
+    String(fbUser.displayName || '').trim() ||
+      (email ? email.split('@')[0] : '') ||
+      phone ||
+      'Operador',
     150
   );
   const memberRef = doc(db, 'clinics', CLINIC_ID, 'members', uid);
@@ -197,17 +245,18 @@ async function resolveOrProvisionOperatorInner(fbUser) {
     } catch (error) {
       console.warn('Failed to update lastUsedAt:', error);
     }
-    return mapMemberDocToOperator(data, uid, displayName, email);
+    return mapMemberDocToOperator(data, uid, displayName, email, phone);
   }
 
-  // Bootstrapped clinic administrators auto-initialize their member record online.
-  if (isBootstrappedEmail(email)) {
+  // Bootstrapped clinic administrators auto-initialize their member record online (verified email only).
+  if (email && fbUser.emailVerified && isBootstrappedEmail(email)) {
     const operatorDoc = {
       uid,
       userId: uid,
       clinicId: CLINIC_ID,
       name: displayName,
       email,
+      ...(phone ? { phone } : {}),
       role: 'Administrador',
       modules: ALL_MODULES,
       active: true,
@@ -225,7 +274,7 @@ async function resolveOrProvisionOperatorInner(fbUser) {
           if (retrySnap.exists()) {
             const retryData = retrySnap.data();
             if (retryData.active !== false) {
-              return mapMemberDocToOperator(retryData, uid, displayName, email);
+              return mapMemberDocToOperator(retryData, uid, displayName, email, phone);
             }
           }
         } catch {
@@ -239,26 +288,42 @@ async function resolveOrProvisionOperatorInner(fbUser) {
       uid,
       name: displayName,
       email,
+      phone,
       role: 'Administrador',
       modules: ALL_MODULES,
     };
   }
 
-  // Check for an active admin-issued invite keyed by SHA-256 hex digest of lowercased email.
-  const hash = await computeEmailHash(email);
-  const inviteRef = doc(db, 'clinics', CLINIC_ID, 'invites', hash);
-  const invitePath = `${colPath('invites')}/${hash}`;
-
-  let inviteSnap;
-  try {
-    inviteSnap = await getDoc(inviteRef);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, invitePath);
+  // Check for an active admin-issued invite keyed by SHA-256 hex digest of lowercased email or E.164 phone.
+  let inviteSnap = null;
+  if (email && fbUser.emailVerified) {
+    const hash = await computeEmailHash(email);
+    const inviteRef = doc(db, 'clinics', CLINIC_ID, 'invites', hash);
+    const invitePath = `${colPath('invites')}/${hash}`;
+    try {
+      const snap = await getDoc(inviteRef);
+      if (snap.exists()) inviteSnap = snap;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, invitePath);
+    }
   }
 
-  if (!inviteSnap.exists()) {
+  if (!inviteSnap && phone) {
+    const pHash = await computePhoneHash(phone);
+    const pInviteRef = doc(db, 'clinics', CLINIC_ID, 'invites', pHash);
+    const pInvitePath = `${colPath('invites')}/${pHash}`;
+    try {
+      const snap = await getDoc(pInviteRef);
+      if (snap.exists()) inviteSnap = snap;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, pInvitePath);
+    }
+  }
+
+  if (!inviteSnap || !inviteSnap.exists()) {
+    const identityLabel = email || phone || 'sua conta';
     const err = new Error(
-      `O e-mail ${email} ainda não está autorizado neste consultório. Solicite acesso ao administrador.`
+      `A credencial ${identityLabel} ainda não está autorizada neste consultório. Solicite liberação ao administrador em Usuários & Acessos.`
     );
     err.code = 'NOT_AUTHORIZED';
     throw err;
@@ -276,7 +341,8 @@ async function resolveOrProvisionOperatorInner(fbUser) {
     userId: clampStr(invite.userId || uid, 128),
     clinicId: CLINIC_ID,
     name: clampStr(invite.name || displayName, 150),
-    email,
+    email: clampStr(email || invite.email || '', 160),
+    ...(phone || invite.phone ? { phone: clampStr(phone || invite.phone, 40) } : {}),
     role: clampStr(invite.role || 'Operador', 60),
     modules: clampModules(invite.modules),
     active: true,
@@ -295,7 +361,8 @@ async function resolveOrProvisionOperatorInner(fbUser) {
     id: memberPayload.userId,
     uid,
     name: memberPayload.name,
-    email,
+    email: memberPayload.email,
+    phone: memberPayload.phone || '',
     role: memberPayload.role,
     modules: memberPayload.modules,
   };
@@ -344,19 +411,19 @@ export async function checkAuthSession() {
   }
 }
 
-export async function loginWithGoogle() {
-  const credential = await signInWithPopup(auth, googleAuthProvider);
+async function finalizeOperatorSignIn(fbUser, methodLabel) {
   try {
-    const operator = await resolveOrProvisionOperator(credential.user);
+    const operator = await resolveOrProvisionOperator(fbUser);
     if (!operator) {
       throw new Error('Não foi possível identificar o usuário autenticado.');
     }
+    const identity = operator.email || operator.phone || operator.uid;
     await recordAuditLog(
       {
         action: 'LOGIN',
         module: 'auth',
         targetId: operator.uid,
-        summary: `Acesso online autorizado via Google (${operator.name} - ${operator.email})`,
+        summary: `Acesso online autorizado via ${methodLabel} (${operator.name} - ${identity})`,
       },
       operator
     );
@@ -367,7 +434,100 @@ export async function loginWithGoogle() {
   }
 }
 
+export async function loginWithGoogle() {
+  const credential = await signInWithPopup(auth, googleAuthProvider);
+  return finalizeOperatorSignIn(credential.user, 'Google');
+}
+
+export async function loginWithEmailPassword(email, password) {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  const cleanPassword = String(password || '');
+  const credential = await signInWithEmailAndPassword(auth, cleanEmail, cleanPassword);
+  if (!credential.user.emailVerified) {
+    await sendEmailVerification(credential.user).catch(() => {});
+    await signOut(auth).catch(() => {});
+    const err = new Error(
+      'Seu e-mail ainda não foi confirmado. Reenviamos o link de confirmação para sua caixa de entrada; confirme e tente entrar novamente.'
+    );
+    err.code = 'EMAIL_NOT_VERIFIED_SENT';
+    throw err;
+  }
+  return finalizeOperatorSignIn(credential.user, 'E-mail/Senha');
+}
+
+export async function registerWithEmailPassword(name, email, password) {
+  const cleanName = clampStr(String(name || '').trim(), 150);
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  const cleanPassword = String(password || '');
+  const credential = await createUserWithEmailAndPassword(auth, cleanEmail, cleanPassword);
+  if (cleanName) {
+    await updateProfile(credential.user, { displayName: cleanName }).catch(() => {});
+  }
+  await sendEmailVerification(credential.user).catch(() => {});
+  await signOut(auth).catch(() => {});
+  return {
+    verificationSent: true,
+    email: cleanEmail,
+  };
+}
+
+export async function resetPasswordByEmail(email) {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  await sendPasswordResetEmail(auth, cleanEmail);
+  return { ok: true, email: cleanEmail };
+}
+
+let activeRecaptchaVerifier = null;
+
+export function clearPhoneRecaptcha() {
+  if (activeRecaptchaVerifier) {
+    try {
+      activeRecaptchaVerifier.clear();
+    } catch {
+      // Ignore cleanup warnings
+    }
+    activeRecaptchaVerifier = null;
+  }
+}
+
+export async function sendPhoneVerificationCode(rawPhone, recaptchaContainerId = 'recaptcha-container') {
+  const normalizedPhone = normalizePhoneE164(rawPhone);
+  if (!normalizedPhone) {
+    const err = new Error('Informe um número de telefone válido com DDD (ex: (11) 99999-9999).');
+    err.code = 'INVALID_PHONE';
+    throw err;
+  }
+
+  clearPhoneRecaptcha();
+  const verifier = new RecaptchaVerifier(auth, recaptchaContainerId, {
+    size: 'invisible',
+  });
+  activeRecaptchaVerifier = verifier;
+
+  try {
+    const confirmationResult = await signInWithPhoneNumber(auth, normalizedPhone, verifier);
+    return { confirmationResult, phone: normalizedPhone };
+  } catch (error) {
+    clearPhoneRecaptcha();
+    throw error;
+  }
+}
+
+export async function confirmPhoneVerificationCode(confirmationResult, rawCode) {
+  const cleanCode = String(rawCode || '').replace(/\D/g, '').trim();
+  if (!confirmationResult) {
+    throw new Error('Solicite o código SMS antes de confirmar.');
+  }
+  if (cleanCode.length < 6) {
+    throw new Error('Digite o código SMS de 6 dígitos.');
+  }
+  const credential = await confirmationResult.confirm(cleanCode);
+  clearPhoneRecaptcha();
+  return finalizeOperatorSignIn(credential.user, 'Telefone SMS');
+}
+
 export async function logoutSession() {
+  clearPhoneRecaptcha();
   try {
     await signOut(auth);
   } catch {
@@ -614,6 +774,7 @@ async function loadOrInitClinicWorkspaceInner(defaults = {}) {
     id: row.id,
     name: row.name || '',
     email: row.email || '',
+    phone: row.phone || '',
     hasPassword: true,
     role: row.role || 'Operador',
     modules: clampModules(row.modules),
@@ -626,6 +787,7 @@ async function loadOrInitClinicWorkspaceInner(defaults = {}) {
     userId: u.id,
     userName: u.name,
     email: u.email,
+    phone: u.phone,
     role: u.role,
     hasPassword: true,
     modules: u.modules,
@@ -983,8 +1145,9 @@ export async function executeDbOp(op, actor = null) {
         const u = a[0] || {};
         const id = sanitizeId(u.userId || u.id, 'usr');
         const cleanEmail = clampStr(String(u.email || '').trim().toLowerCase(), 160);
-        if (!cleanEmail || !cleanEmail.includes('@')) {
-          throw new Error('Informe um e-mail Google válido para autorizar o usuário.');
+        const cleanPhone = clampStr(normalizePhoneE164(u.phone || ''), 40);
+        if ((!cleanEmail || !cleanEmail.includes('@')) && !cleanPhone) {
+          throw new Error('Informe um e-mail ou telefone válido para autorizar o usuário.');
         }
         const cleanName = clampStr(u.userName || u.name || 'Operador', 150);
         const cleanRole = clampStr(u.role || 'Operador', 60);
@@ -995,12 +1158,14 @@ export async function executeDbOp(op, actor = null) {
         const uRef = itemRef('users', id);
         const existingUser = await getDoc(uRef);
         const oldEmail = existingUser.exists() ? String(existingUser.data()?.email || '').toLowerCase() : '';
+        const oldPhone = existingUser.exists() ? normalizePhoneE164(existingUser.data()?.phone || '') : '';
 
         if (existingUser.exists()) {
           operationType = OperationType.UPDATE;
           await updateDoc(uRef, {
             name: cleanName,
             email: cleanEmail,
+            phone: cleanPhone,
             role: cleanRole,
             modules: cleanModules,
             active: cleanActive,
@@ -1013,6 +1178,7 @@ export async function executeDbOp(op, actor = null) {
             clinicId: CLINIC_ID,
             name: cleanName,
             email: cleanEmail,
+            phone: cleanPhone,
             role: cleanRole,
             modules: cleanModules,
             active: cleanActive,
@@ -1022,43 +1188,57 @@ export async function executeDbOp(op, actor = null) {
           });
         }
 
-        // Remove old email invite if the email was changed.
+        // Remove stale email or phone invites if changed or cleared.
         if (oldEmail && oldEmail !== cleanEmail) {
           const oldHash = await computeEmailHash(oldEmail);
           await deleteDoc(itemRef('invites', oldHash)).catch(() => {});
         }
+        if (oldPhone && oldPhone !== cleanPhone) {
+          const oldPHash = await computePhoneHash(oldPhone);
+          await deleteDoc(itemRef('invites', oldPHash)).catch(() => {});
+        }
 
-        // Upsert invite keyed by SHA-256 hex digest of lowercased email.
-        const hash = await computeEmailHash(cleanEmail);
-        const iRef = itemRef('invites', hash);
-        const iSnap = await getDoc(iRef);
-        if (iSnap.exists()) {
-          await updateDoc(iRef, {
-            userId: id,
-            name: cleanName,
-            email: cleanEmail,
-            role: cleanRole,
-            modules: cleanModules,
-            active: cleanActive,
-            updatedAt: serverTimestamp(),
-          });
-        } else {
-          await setDoc(iRef, {
-            userId: id,
-            clinicId: CLINIC_ID,
-            name: cleanName,
-            email: cleanEmail,
-            role: cleanRole,
-            modules: cleanModules,
-            active: cleanActive,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
+        const upsertInvite = async (hash) => {
+          const iRef = itemRef('invites', hash);
+          const iSnap = await getDoc(iRef);
+          if (iSnap.exists()) {
+            await updateDoc(iRef, {
+              userId: id,
+              name: cleanName,
+              email: cleanEmail,
+              phone: cleanPhone,
+              role: cleanRole,
+              modules: cleanModules,
+              active: cleanActive,
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            await setDoc(iRef, {
+              userId: id,
+              clinicId: CLINIC_ID,
+              name: cleanName,
+              email: cleanEmail,
+              phone: cleanPhone,
+              role: cleanRole,
+              modules: cleanModules,
+              active: cleanActive,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        };
+
+        if (cleanEmail && cleanEmail.includes('@')) {
+          await upsertInvite(await computeEmailHash(cleanEmail));
+        }
+        if (cleanPhone) {
+          await upsertInvite(await computePhoneHash(cleanPhone));
         }
 
         await syncMemberDocsForUser(id, {
           name: cleanName,
           email: cleanEmail,
+          phone: cleanPhone,
           role: cleanRole,
           modules: cleanModules,
           active: cleanActive,
@@ -1076,9 +1256,17 @@ export async function executeDbOp(op, actor = null) {
         if (uSnap.exists()) {
           await updateDoc(uRef, { active: nextActive, updatedAt: serverTimestamp() });
           const email = String(uSnap.data()?.email || '').toLowerCase();
+          const phone = normalizePhoneE164(uSnap.data()?.phone || '');
           if (email) {
             const hash = await computeEmailHash(email);
             await updateDoc(itemRef('invites', hash), {
+              active: nextActive,
+              updatedAt: serverTimestamp(),
+            }).catch(() => {});
+          }
+          if (phone) {
+            const pHash = await computePhoneHash(phone);
+            await updateDoc(itemRef('invites', pHash), {
               active: nextActive,
               updatedAt: serverTimestamp(),
             }).catch(() => {});
@@ -1096,9 +1284,14 @@ export async function executeDbOp(op, actor = null) {
         const uSnap = await getDoc(uRef);
         if (uSnap.exists()) {
           const email = String(uSnap.data()?.email || '').toLowerCase();
+          const phone = normalizePhoneE164(uSnap.data()?.phone || '');
           if (email) {
             const hash = await computeEmailHash(email);
             await deleteDoc(itemRef('invites', hash)).catch(() => {});
+          }
+          if (phone) {
+            const pHash = await computePhoneHash(phone);
+            await deleteDoc(itemRef('invites', pHash)).catch(() => {});
           }
           await deleteDoc(uRef);
         }

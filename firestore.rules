@@ -23,8 +23,27 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function isVerifiedEmailUser() {
+      return isSignedIn()
+        && ('email_verified' in request.auth.token)
+        && request.auth.token.email_verified == true;
+    }
+
+    function hasEmailClaim() {
+      return isVerifiedEmailUser()
+        && ('email' in request.auth.token)
+        && request.auth.token.email is string;
+    }
+
+    function hasPhoneNumber() {
+      return isSignedIn()
+        && ('phone_number' in request.auth.token)
+        && request.auth.token.phone_number is string
+        && request.auth.token.phone_number.size() >= 8;
+    }
+
     function isVerifiedUser() {
-      return isSignedIn() && request.auth.token.email_verified == true;
+      return isVerifiedEmailUser() || hasPhoneNumber();
     }
 
     function isOptString(data, key, maxLen) {
@@ -52,17 +71,18 @@ service cloud.firestore {
     }
 
     function isBootstrappedAdmin() {
-      return isVerifiedUser()
-        && ('email' in request.auth.token)
-        && request.auth.token.email is string
-        && (
-          request.auth.token.email.lower() == 'albertaraujo4@gmail.com' ||
-          request.auth.token.email.lower() == 'sttudiosorriso@gmail.com'
-        );
+      return hasEmailClaim() && (
+        request.auth.token.email.lower() == 'albertaraujo4@gmail.com' ||
+        request.auth.token.email.lower() == 'sttudiosorriso@gmail.com'
+      );
     }
 
     function emailHash() {
       return hashing.sha256(request.auth.token.email.lower().toUtf8()).toHexString().lower();
+    }
+
+    function phoneHash() {
+      return hashing.sha256(request.auth.token.phone_number.toUtf8()).toHexString().lower();
     }
 
     function isMemberDocActive(clinicId) {
@@ -90,16 +110,24 @@ service cloud.firestore {
       );
     }
 
-    function hasInviteForCaller(clinicId) {
-      return isVerifiedUser()
-        && ('email' in request.auth.token)
-        && request.auth.token.email is string
+    function hasEmailInviteForCaller(clinicId) {
+      return hasEmailClaim()
         && exists(/databases/$(database)/documents/clinics/$(clinicId)/invites/$(emailHash()))
         && get(/databases/$(database)/documents/clinics/$(clinicId)/invites/$(emailHash())).data.active == true;
     }
 
-    function inviteDoc(clinicId) {
+    function emailInviteDoc(clinicId) {
       return get(/databases/$(database)/documents/clinics/$(clinicId)/invites/$(emailHash())).data;
+    }
+
+    function hasPhoneInviteForCaller(clinicId) {
+      return hasPhoneNumber()
+        && exists(/databases/$(database)/documents/clinics/$(clinicId)/invites/$(phoneHash()))
+        && get(/databases/$(database)/documents/clinics/$(clinicId)/invites/$(phoneHash())).data.active == true;
+    }
+
+    function phoneInviteDoc(clinicId) {
+      return get(/databases/$(database)/documents/clinics/$(clinicId)/invites/$(phoneHash())).data;
     }
 
     // Entity validators (Pillar 2: Validation Blueprints)
@@ -124,7 +152,9 @@ service cloud.firestore {
         && data.clinicId == clinicId
         && isOptString(data, 'userId', 128)
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 150
-        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.email is string && data.email.size() <= 160
+        && isOptString(data, 'phone', 40)
+        && (data.email.size() >= 3 || (('phone' in data) && data.phone is string && data.phone.size() >= 8))
         && data.role is string && data.role.size() >= 1 && data.role.size() <= 60
         && isBoundedStringList(data.modules, 15)
         && data.active is bool
@@ -137,7 +167,9 @@ service cloud.firestore {
       return data.userId is string && isValidId(data.userId)
         && data.clinicId == clinicId
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 150
-        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.email is string && data.email.size() <= 160
+        && isOptString(data, 'phone', 40)
+        && (data.email.size() >= 3 || (('phone' in data) && data.phone is string && data.phone.size() >= 8))
         && data.role is string && data.role.size() >= 1 && data.role.size() <= 60
         && isBoundedStringList(data.modules, 15)
         && data.active is bool
@@ -149,7 +181,9 @@ service cloud.firestore {
       return data.id is string && isValidId(data.id)
         && data.clinicId == clinicId
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 150
-        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.email is string && data.email.size() <= 160
+        && isOptString(data, 'phone', 40)
+        && (data.email.size() >= 3 || (('phone' in data) && data.phone is string && data.phone.size() >= 8))
         && data.role is string && data.role.size() >= 1 && data.role.size() <= 60
         && isBoundedStringList(data.modules, 15)
         && data.active is bool
@@ -402,7 +436,7 @@ service cloud.firestore {
           && isValidMember(incoming(), clinicId, memberUid)
           && incoming().keys().hasAll(['uid', 'clinicId', 'name', 'email', 'role', 'modules', 'active', 'createdAt', 'updatedAt'])
           && incoming().keys().hasOnly([
-            'uid', 'userId', 'clinicId', 'name', 'email', 'role',
+            'uid', 'userId', 'clinicId', 'name', 'email', 'phone', 'role',
             'modules', 'active', 'lastUsedAt', 'createdAt', 'updatedAt'
           ])
           && incoming().createdAt == request.time
@@ -412,12 +446,22 @@ service cloud.firestore {
             isClinicAdmin(clinicId) ||
             (
               memberUid == request.auth.uid
-              && hasInviteForCaller(clinicId)
+              && hasEmailInviteForCaller(clinicId)
               && incoming().email == request.auth.token.email.lower()
-              && incoming().role == inviteDoc(clinicId).role
-              && incoming().modules == inviteDoc(clinicId).modules
-              && incoming().active == inviteDoc(clinicId).active
-              && incoming().userId == inviteDoc(clinicId).userId
+              && incoming().role == emailInviteDoc(clinicId).role
+              && incoming().modules == emailInviteDoc(clinicId).modules
+              && incoming().active == emailInviteDoc(clinicId).active
+              && incoming().userId == emailInviteDoc(clinicId).userId
+            ) ||
+            (
+              memberUid == request.auth.uid
+              && hasPhoneInviteForCaller(clinicId)
+              && ('phone' in incoming())
+              && incoming().phone == request.auth.token.phone_number
+              && incoming().role == phoneInviteDoc(clinicId).role
+              && incoming().modules == phoneInviteDoc(clinicId).modules
+              && incoming().active == phoneInviteDoc(clinicId).active
+              && incoming().userId == phoneInviteDoc(clinicId).userId
             )
           );
         allow update: if isVerifiedUser()
@@ -430,7 +474,7 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && (
             (isClinicAdmin(clinicId) && incoming().diff(existing()).affectedKeys().hasOnly([
-              'name', 'email', 'role', 'modules', 'active', 'userId', 'lastUsedAt', 'updatedAt'
+              'name', 'email', 'phone', 'role', 'modules', 'active', 'userId', 'lastUsedAt', 'updatedAt'
             ])) ||
             (memberUid == request.auth.uid && existing().active == true && incoming().diff(existing()).affectedKeys().hasOnly([
               'lastUsedAt', 'updatedAt'
@@ -439,10 +483,14 @@ service cloud.firestore {
         allow delete: if isValidId(clinicId) && isValidId(memberUid) && isClinicAdmin(clinicId);
       }
 
-      // Invites keyed by SHA-256 hex digest of lowercased email
+      // Invites keyed by SHA-256 hex digest of lowercased email or E.164 phone
       match /invites/{inviteHash} {
         allow get: if isValidId(clinicId) && isValidId(inviteHash) && isVerifiedUser()
-          && (isClinicAdmin(clinicId) || (('email' in request.auth.token) && request.auth.token.email is string && inviteHash == emailHash()));
+          && (
+            isClinicAdmin(clinicId) ||
+            (hasEmailClaim() && inviteHash == emailHash()) ||
+            (hasPhoneNumber() && inviteHash == phoneHash())
+          );
         allow list: if isClinicAdmin(clinicId) && existing().clinicId == clinicId;
         allow create: if isVerifiedUser()
           && isValidId(clinicId)
@@ -450,7 +498,7 @@ service cloud.firestore {
           && isValidInvite(incoming(), clinicId)
           && incoming().keys().hasAll(['userId', 'clinicId', 'name', 'email', 'role', 'modules', 'active', 'createdAt', 'updatedAt'])
           && incoming().keys().hasOnly([
-            'userId', 'clinicId', 'name', 'email', 'role', 'modules', 'active', 'createdAt', 'updatedAt'
+            'userId', 'clinicId', 'name', 'email', 'phone', 'role', 'modules', 'active', 'createdAt', 'updatedAt'
           ])
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
@@ -464,7 +512,7 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && isClinicAdmin(clinicId)
           && incoming().diff(existing()).affectedKeys().hasOnly([
-            'userId', 'name', 'email', 'role', 'modules', 'active', 'updatedAt'
+            'userId', 'name', 'email', 'phone', 'role', 'modules', 'active', 'updatedAt'
           ]);
         allow delete: if isValidId(clinicId) && isValidId(inviteHash) && isClinicAdmin(clinicId);
       }
@@ -480,7 +528,7 @@ service cloud.firestore {
           && incoming().id == userId
           && incoming().keys().hasAll(['id', 'clinicId', 'name', 'email', 'role', 'modules', 'active', 'createdAt', 'updatedAt'])
           && incoming().keys().hasOnly([
-            'id', 'clinicId', 'name', 'email', 'role', 'modules', 'active', 'lastUsedAt', 'createdAt', 'updatedAt'
+            'id', 'clinicId', 'name', 'email', 'phone', 'role', 'modules', 'active', 'lastUsedAt', 'createdAt', 'updatedAt'
           ])
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
@@ -495,10 +543,10 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && (
             (hasModule(clinicId, 'users') && incoming().diff(existing()).affectedKeys().hasOnly([
-              'name', 'email', 'role', 'modules', 'active', 'lastUsedAt', 'updatedAt'
+              'name', 'email', 'phone', 'role', 'modules', 'active', 'lastUsedAt', 'updatedAt'
             ])) ||
             (isClinicAdmin(clinicId) && incoming().diff(existing()).affectedKeys().hasOnly([
-              'name', 'email', 'role', 'modules', 'active', 'lastUsedAt', 'updatedAt'
+              'name', 'email', 'phone', 'role', 'modules', 'active', 'lastUsedAt', 'updatedAt'
             ]))
           );
         allow delete: if isValidId(clinicId) && isValidId(userId) && (hasModule(clinicId, 'users') || isClinicAdmin(clinicId));

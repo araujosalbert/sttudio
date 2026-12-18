@@ -1,13 +1,23 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
-import firebaseConfig from '../../firebase-applet-config.json';
 
-const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
+const firebaseConfig = {
+  apiKey: import.meta.env.VITE_FIREBASE_API_KEY || 'AIzaSyCnkTfrWE_4xIXKz7fNlhevVA5t4SsTpQI',
+  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || 'app-sttudio.firebaseapp.com',
+  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || 'app-sttudio',
+  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || 'app-sttudio.firebasestorage.app',
+  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || '535034733579',
+  appId: import.meta.env.VITE_FIREBASE_APP_ID || '1:535034733579:web:55b91de42400c57298530e',
+};
 
-// Pass firestoreDatabaseId explicitly so queries target the provisioned database.
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
+
+const databaseId = import.meta.env.VITE_FIREBASE_DATABASE_ID;
+export const db = databaseId ? getFirestore(app, databaseId) : getFirestore(app);
 export const auth = getAuth(app);
+auth.languageCode = 'pt-BR';
+
 export const googleAuthProvider = new GoogleAuthProvider();
 googleAuthProvider.setCustomParameters({ prompt: 'select_account' });
 
@@ -26,6 +36,7 @@ export function handleFirestoreError(error, operationType, path) {
     authInfo: {
       userId: auth.currentUser?.uid,
       email: auth.currentUser?.email,
+      phoneNumber: auth.currentUser?.phoneNumber,
       emailVerified: auth.currentUser?.emailVerified,
       isAnonymous: auth.currentUser?.isAnonymous,
       tenantId: auth.currentUser?.tenantId,
@@ -33,6 +44,7 @@ export function handleFirestoreError(error, operationType, path) {
         auth.currentUser?.providerData?.map((provider) => ({
           providerId: provider.providerId,
           email: provider.email,
+          phoneNumber: provider.phoneNumber,
         })) || [],
     },
     operationType,
