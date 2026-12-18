@@ -79,7 +79,7 @@ const OP_REQUIRED_MODULE: Record<string, string> = {
   deleteIssuedDocument: 'operations',
 };
 
-async function startServer() {
+export async function createApp() {
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '15mb' }));
@@ -275,13 +275,21 @@ async function startServer() {
     });
   }
 
-  const port = Number(process.env['PORT'] || 3000);
-  app.listen(port, '0.0.0.0', () => {
-    console.log(`Server listening on http://0.0.0.0:${port}`);
-  });
+  return app;
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start server:', err);
-  process.exit(1);
-});
+// Local development keeps the Express/Vite server; Vercel imports createApp()
+// and runs the same application as a serverless function.
+if (process.env['VERCEL'] !== '1') {
+  createApp()
+    .then((app) => {
+      const port = Number(process.env['PORT'] || 3000);
+      app.listen(port, '0.0.0.0', () => {
+        console.log(`Server listening on http://0.0.0.0:${port}`);
+      });
+    })
+    .catch((err) => {
+      console.error('Failed to start server:', err);
+      process.exit(1);
+    });
+}
