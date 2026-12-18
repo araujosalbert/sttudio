@@ -338,7 +338,7 @@ async function ensureClinicBootstrap(defaults: Record<string, any> = {}) {
 
 export async function authenticateByAccessCode(rawAccessCode: string) {
   const accessCode = String(rawAccessCode || '').trim();
-  if (!/^\\d{4,16}$/.test(accessCode)) {
+  if (!/^\d{4,16}$/.test(accessCode)) {
     return { ok: false as const, reason: 'EMPTY' };
   }
 
