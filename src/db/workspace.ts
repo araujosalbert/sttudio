@@ -382,6 +382,63 @@ export async function authenticateByAccessCode(rawAccessCode: string) {
   }
 }
 
+
+export async function authenticateByEmailPassword(rawEmail: string, rawPassword: string) {
+  const email = String(rawEmail || '').trim().toLowerCase();
+  const password = String(rawPassword || '');
+  if (!email || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email) || !password) {
+    return { ok: false as const, reason: 'INVALID_CREDENTIALS' };
+  }
+
+  const rows = await db
+    .select()
+    .from(clinicUsers)
+    .where(and(eq(clinicUsers.clinicId, CLINIC_ID), eq(clinicUsers.email, email)))
+    .limit(1);
+  const userRow = rows[0];
+
+  if (!userRow || !verifyPassword(password, userRow.passwordHash)) {
+    return { ok: false as const, reason: 'INVALID_CREDENTIALS' };
+  }
+  if (userRow.active === false) {
+    await recordAuditLog({
+      userId: userRow.id,
+      userName: userRow.name,
+      userRole: userRow.role || 'Operador',
+      action: 'LOGIN_BLOCKED',
+      module: 'auth',
+      targetId: userRow.id,
+      summary: `Tentativa de acesso bloqueada para ${userRow.email || userRow.name}`,
+    });
+    return { ok: false as const, reason: 'BLOCKED' };
+  }
+
+  await db.update(clinicUsers)
+    .set({ lastUsedAt: new Date(), updatedAt: new Date() })
+    .where(and(eq(clinicUsers.id, userRow.id), eq(clinicUsers.clinicId, CLINIC_ID)));
+  await recordAuditLog({
+    userId: userRow.id,
+    userName: userRow.name,
+    userRole: userRow.role || 'Operador',
+    action: 'LOGIN',
+    module: 'auth',
+    targetId: userRow.id,
+    summary: `Acesso autorizado por e-mail e senha (${userRow.name})`,
+  });
+  return {
+    ok: true as const,
+    operator: {
+      id: userRow.id,
+      name: userRow.name,
+      email: userRow.email || '',
+      role: userRow.role || 'Operador',
+      modules: Array.isArray(userRow.modules) && userRow.modules.length > 0
+        ? userRow.modules
+        : ['dashboard', 'agenda', 'patients'],
+    },
+  };
+}
+
 export async function getActiveOperatorById(userId: string) {
   try {
     const rows = await db
