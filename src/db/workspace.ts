@@ -337,9 +337,8 @@ async function ensureClinicBootstrap(defaults: Record<string, any> = {}) {
 }
 
 export async function authenticateByAccessCode(rawAccessCode: string) {
-  const cleanId = String(rawIdentifier || '').trim().toLowerCase();
-  const cleanSecret = String(rawPassword || '').trim();
-  if (!cleanId || !cleanSecret) {
+  const accessCode = String(rawAccessCode || '').trim();
+  if (!/^\\d{4,16}$/.test(accessCode)) {
     return { ok: false as const, reason: 'EMPTY' };
   }
 
@@ -349,30 +348,11 @@ export async function authenticateByAccessCode(rawAccessCode: string) {
     const matched = await db
       .select()
       .from(clinicUsers)
-      .where(
-        and(
-          eq(clinicUsers.clinicId, CLINIC_ID),
-          eq(clinicUsers.code, accessCode)
-        )
-      )
+      .where(and(eq(clinicUsers.clinicId, CLINIC_ID), eq(clinicUsers.code, accessCode)))
       .limit(1);
 
     const userRow = matched[0];
     if (!userRow) {
-      return { ok: false as const, reason: 'INVALID_CREDENTIALS' };
-    }
-
-    const isCodeMatch = Boolean(userRow.code && (cleanId === userRow.code || cleanSecret === userRow.code));
-    let isPasswordValid = false;
-    if (!isCodeMatch) {
-      try {
-        isPasswordValid = verifyPassword(cleanSecret, userRow.passwordHash) || verifyPassword(cleanId, userRow.passwordHash);
-      } catch {
-        isPasswordValid = false;
-      }
-    }
-
-    if (!isCodeMatch && !isPasswordValid) {
       return { ok: false as const, reason: 'INVALID_CREDENTIALS' };
     }
 
