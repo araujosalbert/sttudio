@@ -317,10 +317,9 @@ export default function App() {
   const handleAccessCodeLogin = async (e) => {
     e.preventDefault();
     if (isLoggingIn) return;
-    const cleanEmail = loginEmail.trim().toLowerCase();
-    const cleanPassword = loginPassword;
-    if (!cleanEmail || !cleanPassword) {
-      setLoginError('Informe seu e-mail e sua senha de acesso.');
+    const accessCode = loginPassword.trim();
+    if (!/^\\d{4,16}$/.test(accessCode)) {
+      setLoginError('Informe um código numérico válido.');
       return;
     }
 
@@ -343,11 +342,9 @@ export default function App() {
         triggerToast('Usuário bloqueado pelo administrador.', 'error');
       } else if (err?.status === 401) {
         setLoginError('Código de acesso incorreto. Verifique e tente novamente.');
-        triggerToast('E-mail ou senha incorretos.', 'error');
+        triggerToast('Código de acesso incorreto.', 'error');
       } else {
-        setLoginError(
-          err?.message || 'Não foi possível validar suas credenciais no banco de dados.'
-        );
+        setLoginError(err?.message || 'Não foi possível validar o código no banco de dados.');
         triggerToast(err?.message || 'Erro ao conectar ao servidor.', 'error');
       }
     } finally {
