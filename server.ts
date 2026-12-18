@@ -98,7 +98,7 @@ async function startServer() {
   const handleAccessCodeLogin = async (req: Request, res: Response) => {
     try {
       const accessCode = typeof req.body?.accessCode === 'string' ? req.body.accessCode.trim() : '';
-      if (!/^\\d{4,16}$/.test(accessCode)) {
+      if (!/^\d{4,16}$/.test(accessCode)) {
         res.status(400).json({ ok: false, error: 'Informe um código numérico válido.' });
         return;
       }
