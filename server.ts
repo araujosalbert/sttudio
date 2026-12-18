@@ -6,7 +6,7 @@ import { sql } from 'drizzle-orm';
 import { createServer as createViteServer } from 'vite';
 import { db } from './src/db/index.ts';
 import {
-  authenticateByEmailPassword,
+  authenticateByAccessCode,
   createOperatorSession,
   executeOp,
   listAuditLogs,
@@ -94,8 +94,8 @@ async function startServer() {
     }
   });
 
-  // Email & password login (PostgreSQL clinic_users + persistent clinic_sessions)
-  const handleEmailPasswordLogin = async (req: Request, res: Response) => {
+  // Access-code login (PostgreSQL clinic_users + persistent clinic_sessions)
+  const handleAccessCodeLogin = async (req: Request, res: Response) => {
     try {
       const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
       const password = typeof req.body?.password === 'string' ? req.body.password : '';
@@ -104,7 +104,7 @@ async function startServer() {
         return;
       }
 
-      const authResult = await authenticateByEmailPassword(email, password);
+      const authResult = await authenticateByAccessCode(accessCode);
       if (!authResult.ok) {
         if (authResult.reason === 'BLOCKED') {
           res.status(403).json({
@@ -135,14 +135,14 @@ async function startServer() {
         sessionToken,
       });
     } catch (error) {
-      console.error('Email/password login error:', error);
+      console.error('Access-code login error:', error);
       const message =
         error instanceof Error ? error.message : 'Erro interno ao validar credenciais.';
       res.status(500).json({ ok: false, error: message });
     }
   };
 
-  app.post('/api/auth/login', handleEmailPasswordLogin);
+  app.post('/api/auth/login', handleAccessCodeLogin);
 
   const handleSessionCheck = async (req: Request, res: Response) => {
     try {
