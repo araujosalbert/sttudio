@@ -101,12 +101,12 @@ export async function checkAuthSession() {
   }
 }
 
-export async function loginWithEmailPassword(email, password) {
+export async function loginWithAccessCode(code) {
   setSessionToken('');
   const data = await apiRequest(
     'POST',
     '/api/auth/login',
-    { email: String(email || '').trim().toLowerCase(), password: String(password || '') },
+    { code: String(code || '').trim() },
     { skipAuth: true, retries: 2 }
   );
   if (!data?.operator || !data?.sessionToken) {
