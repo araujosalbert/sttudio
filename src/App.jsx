@@ -2791,7 +2791,6 @@ export default function App() {
                     onChange={(e) => {
                       const val = e.target.value;
                       setLoginPassword(val);
-                      setLoginEmail(val);
                       setLoginError('');
                     }}
                     placeholder="• • • •"
