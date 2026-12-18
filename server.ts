@@ -98,7 +98,7 @@ export async function createApp() {
   const handleAccessCodeLogin = async (req: Request, res: Response) => {
     try {
       const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
-      if (!/^\\d{4,16}$/.test(code)) {
+      if (!/^\d{4,16}$/.test(code)) {
         res.status(400).json({ ok: false, error: 'Informe um código de acesso válido.' });
         return;
       }
