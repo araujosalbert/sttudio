@@ -279,61 +279,30 @@ async function ensureClinicBootstrap(defaults: Record<string, any> = {}) {
     })
     .onConflictDoNothing({ target: clinics.id });
 
-  // Ensure users with access codes 6945 and 5665 exist
-  const user6945 = await db
-    .select()
+  // Bootstrap is opt-in: never create predictable/default access codes.
+  // Configure INITIAL_ADMIN_ACCESS_CODE once in the hosting environment.
+  const initialAdminCode = String(process.env['INITIAL_ADMIN_ACCESS_CODE'] || '').trim();
+  if (!/^\\d{4,16}$/.test(initialAdminCode)) return;
+
+  const existingUsers = await db
+    .select({ id: clinicUsers.id })
     .from(clinicUsers)
-    .where(and(eq(clinicUsers.clinicId, CLINIC_ID), eq(clinicUsers.code, '6945')))
+    .where(eq(clinicUsers.clinicId, CLINIC_ID))
     .limit(1);
 
-  const initialPassword = (process.env['INITIAL_ADMIN_PASSWORD'] || '6945').trim();
-  const hash6945 = hashPassword(initialPassword || '6945');
+  if (existingUsers.length > 0) return;
 
-  if (user6945.length === 0) {
-    await db
-      .insert(clinicUsers)
-      .values({
-        id: 'usr-1',
-        clinicId: CLINIC_ID,
-        name: 'Dra. Paloma Sousa Barreto',
-        email: CLINIC_OWNER_EMAIL,
-        code: '6945',
-        passwordHash: hash6945,
-        role: 'Administrador',
-        modules: ['dashboard', 'agenda', 'patients', 'prices', 'finance', 'commissions', 'operations', 'users', 'lgpd'],
-        active: true,
-      })
-      .onConflictDoNothing({ target: clinicUsers.id });
-  } else {
-    // Ensure code is set to 6945
-    await db
-      .update(clinicUsers)
-      .set({ code: '6945', updatedAt: new Date() })
-      .where(and(eq(clinicUsers.clinicId, CLINIC_ID), eq(clinicUsers.id, user6945[0].id), sql`trim(${clinicUsers.code}) = ''`));
-  }
-
-  const user5665 = await db
-    .select()
-    .from(clinicUsers)
-    .where(and(eq(clinicUsers.clinicId, CLINIC_ID), eq(clinicUsers.code, '5665')))
-    .limit(1);
-
-  if (user5665.length === 0) {
-    await db
-      .insert(clinicUsers)
-      .values({
-        id: 'usr-2',
-        clinicId: CLINIC_ID,
-        name: 'Equipe Sttudio',
-        email: 'equipe@sttudiosorriso.com',
-        code: '5665',
-        passwordHash: hashPassword('5665'),
-        role: 'Operador',
-        modules: ['dashboard', 'agenda', 'patients', 'prices', 'finance', 'commissions'],
-        active: true,
-      })
-      .onConflictDoNothing({ target: clinicUsers.id });
-  }
+  await db.insert(clinicUsers).values({
+    id: `usr-${crypto.randomUUID()}`,
+    clinicId: CLINIC_ID,
+    name: String(process.env['INITIAL_ADMIN_NAME'] || 'Administrador').trim(),
+    email: String(process.env['INITIAL_ADMIN_EMAIL'] || CLINIC_OWNER_EMAIL).trim(),
+    code: initialAdminCode,
+    passwordHash: '',
+    role: 'Administrador',
+    modules: ['dashboard', 'agenda', 'patients', 'prices', 'finance', 'commissions', 'operations', 'users', 'lgpd'],
+    active: true,
+  }).onConflictDoNothing({ target: clinicUsers.id });
 }
 
 export async function authenticateByAccessCode(rawAccessCode: string) {
