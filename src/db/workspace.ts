@@ -282,7 +282,7 @@ async function ensureClinicBootstrap(defaults: Record<string, any> = {}) {
   // Bootstrap is opt-in: never create predictable/default access codes.
   // Configure INITIAL_ADMIN_ACCESS_CODE once in the hosting environment.
   const initialAdminCode = String(process.env['INITIAL_ADMIN_ACCESS_CODE'] || '').trim();
-  if (!/^\\d{4,16}$/.test(initialAdminCode)) return;
+  if (!/^\d{4,16}$/.test(initialAdminCode)) return;
 
   const existingUsers = await db
     .select({ id: clinicUsers.id })
