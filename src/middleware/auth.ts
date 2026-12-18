@@ -121,7 +121,7 @@ export const requireAuth = async (
 ): Promise<void> => {
   const { token, source } = extractSessionDetails(req);
   if (!token) {
-    res.status(401).json({ error: 'Acesso não autorizado. Faça login com seu e-mail e senha.' });
+    res.status(401).json({ error: 'Acesso não autorizado. Informe seu código de acesso.' });
     return;
   }
 
