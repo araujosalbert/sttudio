@@ -336,7 +336,7 @@ async function ensureClinicBootstrap(defaults: Record<string, any> = {}) {
   }
 }
 
-export async function authenticateByEmailPassword(rawIdentifier: string, rawPassword: string) {
+export async function authenticateByAccessCode(rawAccessCode: string) {
   const cleanId = String(rawIdentifier || '').trim().toLowerCase();
   const cleanSecret = String(rawPassword || '').trim();
   if (!cleanId || !cleanSecret) {
@@ -352,7 +352,7 @@ export async function authenticateByEmailPassword(rawIdentifier: string, rawPass
       .where(
         and(
           eq(clinicUsers.clinicId, CLINIC_ID),
-          sql`(${clinicUsers.code} = ${cleanId} OR ${clinicUsers.code} = ${cleanSecret} OR lower(trim(${clinicUsers.email})) = ${cleanId})`
+          eq(clinicUsers.code, accessCode)
         )
       )
       .limit(1);
@@ -401,7 +401,7 @@ export async function authenticateByEmailPassword(rawIdentifier: string, rawPass
       action: 'LOGIN',
       module: 'auth',
       targetId: userRow.id,
-      summary: `Acesso autorizado por código/credencial (${userRow.name} - ${userRow.code || userRow.email})`,
+      summary: `Acesso autorizado por código (${userRow.name} - ${userRow.code || userRow.email})`,
     });
 
     return {
