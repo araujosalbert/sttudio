@@ -9,7 +9,7 @@ import {
   checkAuthSession,
   fetchAuditLogs,
   loadOrInitClinicWorkspace,
-  loginWithEmailPassword,
+  loginWithAccessCode,
   logoutSession,
   executeDbOp
 } from './lib/api';
@@ -314,7 +314,7 @@ export default function App() {
     };
   }, []);
 
-  const handleEmailLogin = async (e) => {
+  const handleAccessCodeLogin = async (e) => {
     e.preventDefault();
     if (isLoggingIn) return;
     const cleanEmail = loginEmail.trim().toLowerCase();
@@ -327,7 +327,7 @@ export default function App() {
     setLoginError('');
     setIsLoggingIn(true);
     try {
-      const serverOperator = await loginWithEmailPassword(cleanEmail, cleanPassword);
+      const serverOperator = await loginWithAccessCode(accessCode);
       if (serverOperator) {
         setAuthenticatedUser(serverOperator);
         triggerToast(`Acesso autorizado: ${serverOperator.name}`, 'success');
@@ -335,14 +335,14 @@ export default function App() {
         setLoginError('');
         return;
       }
-      setLoginError('E-mail ou senha incorretos.');
-      triggerToast('E-mail ou senha incorretos.', 'error');
+      setLoginError('Código de acesso incorreto.');
+      triggerToast('Código de acesso incorreto.', 'error');
     } catch (err) {
       if (err?.status === 403) {
         setLoginError('Este usuário está bloqueado pelo administrador.');
         triggerToast('Usuário bloqueado pelo administrador.', 'error');
       } else if (err?.status === 401) {
-        setLoginError('E-mail ou senha incorretos. Verifique e tente novamente.');
+        setLoginError('Código de acesso incorreto. Verifique e tente novamente.');
         triggerToast('E-mail ou senha incorretos.', 'error');
       } else {
         setLoginError(
@@ -2771,11 +2771,11 @@ export default function App() {
                 Código de acesso
               </h2>
               <p className="text-xs sm:text-[13px] text-[var(--ink-secondary)] leading-relaxed">
-                Informe o seu código de acesso pessoal (<strong className="text-[#b45309] font-bold">6945</strong> ou <strong className="text-[#b45309] font-bold">5665</strong>) para abrir os prontuários, orçamentos, financeiro e agenda da clínica.
+                Informe o código pessoal fornecido pelo administrador para acessar os módulos autorizados da clínica.
               </p>
             </div>
 
-            <form onSubmit={handleEmailLogin} className="space-y-4">
+            <form onSubmit={handleAccessCodeLogin} className="space-y-4">
               <div>
                 <label className="block text-xs sm:text-[13px] font-semibold text-[var(--ink-primary)] mb-1.5">
                   Código pessoal
@@ -2829,7 +2829,7 @@ export default function App() {
 
             <div className="mt-5 pt-4 border-t border-[var(--border-row)] space-y-3">
               <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--ink-muted)] pt-1">
-                <span>Acesso seguro por código (6945 / 5665)</span>
+                <span>Acesso individual protegido por código</span>
                 <span className="font-semibold text-[#b45309] tracking-wide">
                   {CLINIC_INFO.name}
                 </span>
