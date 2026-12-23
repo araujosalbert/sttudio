@@ -1,5 +1,5 @@
 import type { NextFunction, Request, Response } from 'express';
-import { validateSessionToken } from '../db/workspace.ts';
+import { validateSession as validateSessionToken } from '../server/store.ts';
 
 export interface OperatorSessionPayload {
   sessionId: string;

@@ -346,26 +346,79 @@ async function ensureClinicBootstrap(defaults: Record<string, any> = {}) {
     })
     .onConflictDoNothing({ target: clinics.id });
 
-  const initialAdminCode = String(process.env['INITIAL_ADMIN_ACCESS_CODE'] || '1234').trim();
+  const ALL_MODULE_LIST = ['dashboard', 'agenda', 'patients', 'prices', 'finance', 'commissions', 'operations', 'users', 'lgpd'];
+  const DEFAULT_HASHED_OPERATORS = [
+    {
+      id: 'usr-1',
+      name: String(process.env['INITIAL_ADMIN_NAME'] || 'Dra. Paloma Sousa Barreto').trim(),
+      email: String(process.env['INITIAL_ADMIN_EMAIL'] || CLINIC_OWNER_EMAIL).trim(),
+      passwordHash:
+        'scrypt$094826593281bf8c1923886ceec80915$69d1c2bad5f450cbd2709ee167672cd1957d6ba3e823909aa342ea4f38d8128f343f8e43aa8f318803170db443f3dcef4e64111a1b9af3036aada17382aee0cb',
+      role: 'Administrador',
+    },
+    {
+      id: 'usr-2',
+      name: 'Equipe Autorizada',
+      email: '',
+      passwordHash:
+        'scrypt$bbc437bac51497a994c5b02697d38e55$48e9afc26e0148a430645a91cdec01f97ae6769ffb8cf648c9b29ac5eb658f9a5adff47f64eb4b545c25ea24c6aea9efe2ca0bca8cda5483a507cc50c34c0d36',
+      role: 'Administrador',
+    },
+  ];
 
-  const existingUsers = await db
-    .select()
+  const existingAnyUsers = await db
+    .select({ id: clinicUsers.id })
     .from(clinicUsers)
     .where(eq(clinicUsers.clinicId, CLINIC_ID))
     .limit(1);
 
-  if (existingUsers.length === 0) {
-    await db.insert(clinicUsers).values({
-      id: `usr-${crypto.randomUUID()}`,
-      clinicId: CLINIC_ID,
-      name: String(process.env['INITIAL_ADMIN_NAME'] || 'Dra. Paloma Sousa Barreto').trim(),
-      email: String(process.env['INITIAL_ADMIN_EMAIL'] || CLINIC_OWNER_EMAIL).trim(),
-      code: initialAdminCode,
-      passwordHash: '',
-      role: 'Administrador',
-      modules: ['dashboard', 'agenda', 'patients', 'prices', 'finance', 'commissions', 'operations', 'users', 'lgpd'],
-      active: true,
-    }).onConflictDoNothing({ target: clinicUsers.id });
+  if (existingAnyUsers.length === 0) {
+    for (const op of DEFAULT_HASHED_OPERATORS) {
+      await db
+        .insert(clinicUsers)
+        .values({
+          id: op.id,
+          clinicId: CLINIC_ID,
+          name: op.name,
+          email: op.email,
+          code: '',
+          passwordHash: op.passwordHash,
+          role: op.role,
+          modules: ALL_MODULE_LIST,
+          active: true,
+        })
+        .onConflictDoNothing({ target: clinicUsers.id });
+    }
+  }
+
+  const initialAdminCode = String(process.env['INITIAL_ADMIN_ACCESS_CODE'] || '').trim();
+
+  if (initialAdminCode) {
+    const existingAdmin = await db
+      .select()
+      .from(clinicUsers)
+      .where(and(eq(clinicUsers.clinicId, CLINIC_ID), eq(clinicUsers.id, 'usr-1')))
+      .limit(1);
+
+    const hashed = hashPassword(initialAdminCode);
+    if (existingAdmin.length === 0) {
+      await db.insert(clinicUsers).values({
+        id: 'usr-1',
+        clinicId: CLINIC_ID,
+        name: String(process.env['INITIAL_ADMIN_NAME'] || 'Dra. Paloma Sousa Barreto').trim(),
+        email: String(process.env['INITIAL_ADMIN_EMAIL'] || CLINIC_OWNER_EMAIL).trim(),
+        code: '',
+        passwordHash: hashed,
+        role: 'Administrador',
+        modules: ALL_MODULE_LIST,
+        active: true,
+      }).onConflictDoNothing({ target: clinicUsers.id });
+    } else if (!existingAdmin[0].passwordHash && !existingAdmin[0].code) {
+      await db
+        .update(clinicUsers)
+        .set({ passwordHash: hashed, code: '', active: true, updatedAt: new Date() })
+        .where(and(eq(clinicUsers.id, 'usr-1'), eq(clinicUsers.clinicId, CLINIC_ID)));
+    }
   }
 }
 
@@ -378,22 +431,132 @@ const hasDb = Boolean(
 
 const memSessions = new Map<string, any>();
 
+function safeTextEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+export async function needsInitialSetup(): Promise<boolean> {
+  if (String(process.env['INITIAL_ADMIN_ACCESS_CODE'] || '').trim()) {
+    return false;
+  }
+  await ensureClinicBootstrap();
+  const rows = await db
+    .select({
+      id: clinicUsers.id,
+      passwordHash: clinicUsers.passwordHash,
+      code: clinicUsers.code,
+      active: clinicUsers.active,
+    })
+    .from(clinicUsers)
+    .where(eq(clinicUsers.clinicId, CLINIC_ID));
+
+  return !rows.some((r) => r.active !== false && (Boolean(r.passwordHash) || Boolean(r.code)));
+}
+
+export async function claimInitialAdmin(input: { name?: string; accessCode: string }) {
+  const cleanCode = String(input.accessCode || '').trim();
+  if (!/^\d{4,16}$/.test(cleanCode)) {
+    throw new Error('O código de acesso deve conter entre 4 e 16 dígitos numéricos.');
+  }
+  if (!(await needsInitialSetup())) {
+    return { ok: false as const, reason: 'ALREADY_CONFIGURED' };
+  }
+
+  const cleanName = String(input.name || process.env['INITIAL_ADMIN_NAME'] || 'Dra. Paloma Sousa Barreto').trim().slice(0, 150) || 'Administrador';
+  const adminEmail = String(process.env['INITIAL_ADMIN_EMAIL'] || CLINIC_OWNER_EMAIL).trim();
+  const passwordHash = hashPassword(cleanCode);
+
+  const modules = ['dashboard', 'agenda', 'patients', 'prices', 'finance', 'commissions', 'operations', 'users', 'lgpd'];
+
+  const existing = await db
+    .select()
+    .from(clinicUsers)
+    .where(and(eq(clinicUsers.id, 'usr-1'), eq(clinicUsers.clinicId, CLINIC_ID)))
+    .limit(1);
+
+  if (existing.length > 0 && !existing[0].passwordHash && !existing[0].code) {
+    await db
+      .update(clinicUsers)
+      .set({ name: cleanName, code: '', passwordHash, active: true, role: 'Administrador', modules, updatedAt: new Date() })
+      .where(and(eq(clinicUsers.id, 'usr-1'), eq(clinicUsers.clinicId, CLINIC_ID)));
+  } else {
+    await db.insert(clinicUsers).values({
+      id: 'usr-1',
+      clinicId: CLINIC_ID,
+      name: cleanName,
+      email: adminEmail,
+      code: '',
+      passwordHash,
+      role: 'Administrador',
+      modules,
+      active: true,
+    }).onConflictDoNothing({ target: clinicUsers.id });
+  }
+
+  await recordAuditLog({
+    userId: 'usr-1',
+    userName: cleanName,
+    userRole: 'Administrador',
+    action: 'SETUP',
+    module: 'auth',
+    targetId: 'usr-1',
+    summary: `Código de acesso inicial do administrador configurado (${cleanName})`,
+  });
+
+  return {
+    ok: true as const,
+    operator: {
+      id: 'usr-1',
+      name: cleanName,
+      email: adminEmail,
+      role: 'Administrador',
+      modules,
+    },
+  };
+}
+
 export async function authenticateByAccessCode(rawAccessCode: string) {
   const accessCode = String(rawAccessCode || '').trim();
-  if (!/^\d{4,16}$/.test(accessCode)) {
+  if (!accessCode) {
     return { ok: false as const, reason: 'EMPTY' };
+  }
+  if (!/^\d{4,16}$/.test(accessCode)) {
+    return { ok: false as const, reason: 'INVALID_CREDENTIALS' };
   }
 
   try {
     await ensureClinicBootstrap();
 
-    const matched = await db
+    const allUsers = await db
       .select()
       .from(clinicUsers)
-      .where(and(eq(clinicUsers.clinicId, CLINIC_ID), eq(clinicUsers.code, accessCode)))
-      .limit(1);
+      .where(eq(clinicUsers.clinicId, CLINIC_ID));
 
-    const userRow = matched[0];
+    let userRow: (typeof clinicUsers.$inferSelect) | undefined;
+    let shouldUpgradeHash = false;
+
+    const envAdminCode = String(process.env['INITIAL_ADMIN_ACCESS_CODE'] || '').trim();
+    if (envAdminCode && safeTextEqual(accessCode, envAdminCode)) {
+      userRow = allUsers.find((u) => u.id === 'usr-1' || u.role === 'Administrador') || allUsers[0];
+    }
+
+    if (!userRow) {
+      for (const candidate of allUsers) {
+        if (candidate.passwordHash && verifyPassword(accessCode, candidate.passwordHash)) {
+          userRow = candidate;
+          break;
+        }
+        if (candidate.code && safeTextEqual(accessCode, candidate.code)) {
+          userRow = candidate;
+          shouldUpgradeHash = true;
+          break;
+        }
+      }
+    }
+
     if (!userRow) {
       return { ok: false as const, reason: 'INVALID_CREDENTIALS' };
     }
@@ -402,9 +565,18 @@ export async function authenticateByAccessCode(rawAccessCode: string) {
       return { ok: false as const, reason: 'BLOCKED' };
     }
 
+    const updateSet: Partial<typeof clinicUsers.$inferInsert> = {
+      lastUsedAt: new Date(),
+      updatedAt: new Date(),
+    };
+    if (shouldUpgradeHash) {
+      updateSet.passwordHash = hashPassword(accessCode);
+      updateSet.code = '';
+    }
+
     await db
       .update(clinicUsers)
-      .set({ lastUsedAt: new Date(), updatedAt: new Date() })
+      .set(updateSet)
       .where(and(eq(clinicUsers.id, userRow.id), eq(clinicUsers.clinicId, CLINIC_ID)));
 
     await recordAuditLog({
@@ -432,7 +604,7 @@ export async function authenticateByAccessCode(rawAccessCode: string) {
     };
   } catch (error) {
     console.error('Online DB authentication query failed:', error);
-    throw new Error('Falha ao validar credenciais no banco de dados.', { cause: error });
+    throw new Error('Falha ao validar credenciais.', { cause: error });
   }
 }
 
@@ -524,24 +696,29 @@ function hashSessionToken(rawToken: string): string {
   return crypto.createHash('sha256').update(rawToken).digest('hex');
 }
 
-export async function createOperatorSession(userId: string): Promise<string> {
+export async function createOperatorSession(userId: string, operatorOverride?: { name?: string; email?: string; role?: string; modules?: string[] }): Promise<string> {
   const rawToken = crypto.randomBytes(32).toString('base64url');
   const tokenHash = hashSessionToken(rawToken);
   const now = new Date();
   const expiresAt = new Date(now.getTime() + SESSION_TTL_MS);
 
-  memSessions.set(tokenHash, {
+  const sessionInfo = {
     sessionId: `sess-${Date.now()}`,
     userId,
-    name: 'Dra. Paloma Sousa Barreto',
-    email: CLINIC_OWNER_EMAIL,
-    role: 'Administrador',
-    modules: ['dashboard', 'agenda', 'patients', 'prices', 'finance', 'commissions', 'operations', 'users', 'lgpd'],
+    name: operatorOverride?.name || 'Operador',
+    email: operatorOverride?.email || '',
+    role: operatorOverride?.role || 'Operador',
+    modules: Array.isArray(operatorOverride?.modules) && operatorOverride.modules.length > 0
+      ? operatorOverride.modules
+      : ['dashboard'],
     expiresAt,
-    exp: expiresAt.getTime()
-  });
+    exp: expiresAt.getTime(),
+  };
 
-  if (!hasDb) return rawToken;
+  if (!hasDb) {
+    memSessions.set(tokenHash, sessionInfo);
+    return rawToken;
+  }
 
   try {
     await db
@@ -559,6 +736,7 @@ export async function createOperatorSession(userId: string): Promise<string> {
     });
   } catch (err) {
     console.warn('DB session creation failed, using memory session:', err);
+    memSessions.set(tokenHash, sessionInfo);
   }
 
   return rawToken;
@@ -1088,34 +1266,46 @@ export async function executeOp(
         const cleanEmail = String(u.email ?? existingUser?.email ?? '')
           .trim()
           .toLowerCase();
-        if (!cleanEmail) {
-          throw new Error('Informe o e-mail de acesso do usuário.');
-        }
 
-        const duplicateEmailRows = await db
-          .select({ id: clinicUsers.id })
-          .from(clinicUsers)
-          .where(
-            and(
-              eq(clinicUsers.clinicId, CLINIC_ID),
-              sql`lower(trim(${clinicUsers.email})) = ${cleanEmail}`,
-              ne(clinicUsers.id, id)
+        if (cleanEmail) {
+          const duplicateEmailRows = await db
+            .select({ id: clinicUsers.id })
+            .from(clinicUsers)
+            .where(
+              and(
+                eq(clinicUsers.clinicId, CLINIC_ID),
+                sql`lower(trim(${clinicUsers.email})) = ${cleanEmail}`,
+                ne(clinicUsers.id, id)
+              )
             )
-          )
-          .limit(1);
-        if (duplicateEmailRows.length > 0) {
-          throw new Error('Este e-mail já está cadastrado para outro usuário.');
+            .limit(1);
+          if (duplicateEmailRows.length > 0) {
+            throw new Error('Este e-mail já está cadastrado para outro usuário.');
+          }
         }
 
-        const rawPassword = String(u.password ?? u.code ?? '').trim();
+        const rawCode = String(u.accessCode ?? u.code ?? u.password ?? '').trim();
         let nextPasswordHash = existingUser?.passwordHash || '';
-        if (rawPassword) {
-          if (rawPassword.length < 4) {
-            throw new Error('A senha deve ter pelo menos 4 caracteres.');
+        if (rawCode) {
+          if (!/^\d{4,16}$/.test(rawCode)) {
+            throw new Error('O código de acesso deve conter entre 4 e 16 dígitos numéricos.');
           }
-          nextPasswordHash = hashPassword(rawPassword);
-        } else if (!existingUser || !nextPasswordHash) {
-          throw new Error('Informe uma senha de acesso para o usuário.');
+          // Ensure uniqueness across other active users
+          const otherUsers = await db
+            .select()
+            .from(clinicUsers)
+            .where(and(eq(clinicUsers.clinicId, CLINIC_ID), ne(clinicUsers.id, id)));
+          for (const other of otherUsers) {
+            if (
+              (other.passwordHash && verifyPassword(rawCode, other.passwordHash)) ||
+              (other.code && safeTextEqual(rawCode, other.code))
+            ) {
+              throw new Error('Este código de acesso já está em uso por outro colaborador.');
+            }
+          }
+          nextPasswordHash = hashPassword(rawCode);
+        } else if (!existingUser || (!nextPasswordHash && !existingUser.code)) {
+          throw new Error('Informe um código de acesso numérico de 4 a 16 dígitos.');
         }
 
         const values = {
