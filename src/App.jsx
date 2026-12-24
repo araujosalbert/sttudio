@@ -111,6 +111,22 @@ const DEFAULT_USERS_LIST = [
     hasPassword: true,
     role: 'Administrador',
     modules: ALL_MODULE_IDS
+  },
+  {
+    id: 'usr-2',
+    name: 'Equipe Autorizada',
+    email: '',
+    hasPassword: true,
+    role: 'Administrador',
+    modules: ALL_MODULE_IDS
+  },
+  {
+    id: 'usr-3',
+    name: 'Acesso Operacional',
+    email: '',
+    hasPassword: true,
+    role: 'Administrador',
+    modules: ALL_MODULE_IDS
   }
 ];
 

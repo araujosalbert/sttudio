@@ -149,7 +149,7 @@ function getMemState(): MemState {
   return global._sttudioMemState;
 }
 
-// Salted scrypt hashes for the two authorized operator access codes (never stored in plaintext or sent to client)
+// Salted scrypt hashes for the authorized operator access codes (never stored in plaintext or sent to client)
 const DEFAULT_OPERATOR_PROFILES: ReadonlyArray<{
   id: string;
   name: string;
@@ -173,6 +173,15 @@ const DEFAULT_OPERATOR_PROFILES: ReadonlyArray<{
     email: '',
     passwordHash:
       'scrypt$bbc437bac51497a994c5b02697d38e55$48e9afc26e0148a430645a91cdec01f97ae6769ffb8cf648c9b29ac5eb658f9a5adff47f64eb4b545c25ea24c6aea9efe2ca0bca8cda5483a507cc50c34c0d36',
+    role: 'Administrador',
+    modules: [...ALL_MODULES],
+  },
+  {
+    id: 'usr-3',
+    name: 'Acesso Operacional',
+    email: '',
+    passwordHash:
+      'scrypt$ce991dcfe2cfff348c91f904cdffd3f0$bbf32c05ab4dcb59fe14095f9042d73eb8053d88a0a294da9edb867e47782412cb65bb92c02893de79f11be38815e427b843479ece4befd9833c8f14b21e4963',
     role: 'Administrador',
     modules: [...ALL_MODULES],
   },

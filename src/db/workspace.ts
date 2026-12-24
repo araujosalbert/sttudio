@@ -364,16 +364,24 @@ async function ensureClinicBootstrap(defaults: Record<string, any> = {}) {
         'scrypt$bbc437bac51497a994c5b02697d38e55$48e9afc26e0148a430645a91cdec01f97ae6769ffb8cf648c9b29ac5eb658f9a5adff47f64eb4b545c25ea24c6aea9efe2ca0bca8cda5483a507cc50c34c0d36',
       role: 'Administrador',
     },
+    {
+      id: 'usr-3',
+      name: 'Acesso Operacional',
+      email: '',
+      passwordHash:
+        'scrypt$ce991dcfe2cfff348c91f904cdffd3f0$bbf32c05ab4dcb59fe14095f9042d73eb8053d88a0a294da9edb867e47782412cb65bb92c02893de79f11be38815e427b843479ece4befd9833c8f14b21e4963',
+      role: 'Administrador',
+    },
   ];
 
-  const existingAnyUsers = await db
+  const existingUsers = await db
     .select({ id: clinicUsers.id })
     .from(clinicUsers)
-    .where(eq(clinicUsers.clinicId, CLINIC_ID))
-    .limit(1);
+    .where(eq(clinicUsers.clinicId, CLINIC_ID));
+  const existingIds = new Set(existingUsers.map((u) => u.id));
 
-  if (existingAnyUsers.length === 0) {
-    for (const op of DEFAULT_HASHED_OPERATORS) {
+  for (const op of DEFAULT_HASHED_OPERATORS) {
+    if (!existingIds.has(op.id)) {
       await db
         .insert(clinicUsers)
         .values({
@@ -1017,6 +1025,26 @@ export async function loadWorkspace(defaults: Record<string, any> = {}) {
           modules: ['dashboard', 'agenda', 'patients', 'prices', 'finance', 'commissions', 'operations', 'users', 'lgpd'],
           active: true,
           lastUsedAt: null
+        },
+        {
+          id: 'usr-2',
+          name: 'Equipe Autorizada',
+          email: '',
+          hasPassword: true,
+          role: 'Administrador',
+          modules: ['dashboard', 'agenda', 'patients', 'prices', 'finance', 'commissions', 'operations', 'users', 'lgpd'],
+          active: true,
+          lastUsedAt: null
+        },
+        {
+          id: 'usr-3',
+          name: 'Acesso Operacional',
+          email: '',
+          hasPassword: true,
+          role: 'Administrador',
+          modules: ['dashboard', 'agenda', 'patients', 'prices', 'finance', 'commissions', 'operations', 'users', 'lgpd'],
+          active: true,
+          lastUsedAt: null
         }
       ],
       accessCodes: [
@@ -1025,6 +1053,28 @@ export async function loadWorkspace(defaults: Record<string, any> = {}) {
           userId: 'usr-1',
           userName: 'Dra. Paloma Sousa Barreto',
           email: CLINIC_OWNER_EMAIL,
+          role: 'Administrador',
+          hasPassword: true,
+          modules: ['dashboard', 'agenda', 'patients', 'prices', 'finance', 'commissions', 'operations', 'users', 'lgpd'],
+          active: true,
+          lastUsedAt: null
+        },
+        {
+          id: 'ac-usr-2',
+          userId: 'usr-2',
+          userName: 'Equipe Autorizada',
+          email: '',
+          role: 'Administrador',
+          hasPassword: true,
+          modules: ['dashboard', 'agenda', 'patients', 'prices', 'finance', 'commissions', 'operations', 'users', 'lgpd'],
+          active: true,
+          lastUsedAt: null
+        },
+        {
+          id: 'ac-usr-3',
+          userId: 'usr-3',
+          userName: 'Acesso Operacional',
+          email: '',
           role: 'Administrador',
           hasPassword: true,
           modules: ['dashboard', 'agenda', 'patients', 'prices', 'finance', 'commissions', 'operations', 'users', 'lgpd'],
